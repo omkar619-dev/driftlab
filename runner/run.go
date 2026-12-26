@@ -67,8 +67,8 @@ type activeFault struct {
 // tests give a fake.
 type cluster interface {
 	// prepare waits for three live brokers, creates the topic, waits until
-	// each of its partitions has a leader, and clears any fault of this kind
-	// that an earlier run left behind.
+	// every broker shows a leader for each of its partitions, and clears any
+	// fault of this kind that an earlier run left behind.
 	prepare(ctx context.Context, topic string, partitions int32, kind string) error
 
 	// startFault puts a fault in place and records its lines. It returns once

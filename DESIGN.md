@@ -1357,8 +1357,8 @@ runner's lines marked `cmd` and the driver's `event`:
 
 **A run.** The runner does what each driver's main loop does now, in the same order:
 
-1. It waits for three live brokers, creates the topic, waits for its leaders, and clears any freeze
-   or cut an earlier run left behind.
+1. It waits for three live brokers, creates the topic, waits until every broker shows its leaders,
+   and clears any freeze or cut an earlier run left behind.
 2. It starts the driver and sends `setup`. On `ready` it writes the meta line.
 3. If the scenario has a reader, it sends `subscribe` and waits for `subscribed`.
 4. It sends the values, one `publish` at a time, and starts the fault before the scenario's value.
@@ -1474,8 +1474,8 @@ runner and the thin driver gave both known results again.
   October's. Each run writes to a topic of its own, and `waitForLeaders`, which `runner/kafka.go`
   took from the drivers unchanged, stops waiting as soon as one broker's answer shows the topic with
   a leader, so on a cluster that has just started, a run can begin before every broker knows its
-  topic. The verdict was still clean, as expected. Waiting for every broker is a change of its own,
-  before the Java driver's runs.
+  topic. The verdict was still clean, as expected. `waitForLeaders` has asked every broker since, so
+  a run now starts only once all of them know its topic.
 - sarama's defaults in `leader-kill-live`, on v1.61.1, still lose acknowledged messages: 521, 1, 522
   and 1 in four of five runs with the driver started directly, and 2 in one run with it inside a
   container. October's five lost 1, 526, 1, 524 and 521, the same two sizes. In each of these runs
