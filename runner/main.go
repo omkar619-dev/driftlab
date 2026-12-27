@@ -4,11 +4,11 @@
 //
 //	driftlab-run [flags] -- <driver command>
 //
-// The runner does the rest. It creates the topic, starts the driver and
-// tells it what to send, puts the scenario's fault in place, waits for the
-// driver's reader, and reads the topic back with franz-go, the witness. It
-// writes the history to stdout, and the driver's log, then its own report,
-// to stderr.
+// The runner does the rest. It starts the driver, creates the topic once the
+// driver is ready, tells it what to send, puts the scenario's fault in place,
+// waits for the driver's reader, and reads the topic back with franz-go, the
+// witness. It writes the history to stdout, and the driver's log, then its
+// own report, to stderr.
 package main
 
 import (

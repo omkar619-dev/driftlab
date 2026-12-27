@@ -2,8 +2,10 @@
 // docker, while a run goes on, and watching what the cluster does about it.
 // Everything from startCut down is the drivers' own code, moved here from
 // drivers/kafkago, drivers/confluent and drivers/franzgo/faults, where it is
-// the same byte for byte. One word in a comment changed: the helper is now
-// the driver's reader (DESIGN.md, Driver split).
+// the same byte for byte. Two things changed: a comment says the driver's
+// reader, not the helper, and clearCuts takes the brokers to clear, because
+// it runs before the run has a topic to look them up by (DESIGN.md, Driver
+// split).
 
 package main
 
@@ -156,15 +158,11 @@ func healCuts(c config, names []string) error {
 	return first
 }
 
-// clearCuts deletes any cut an earlier run left behind on the topic's
-// brokers. It ignores errors, most of which mean there was no cut to
-// delete; a missing image shows up when the cut starts.
-func clearCuts(ctx context.Context, cl *kgo.Client, topic string, c config) {
-	leader, followers, err := followersOf(ctx, cl, topic)
-	if err != nil {
-		return
-	}
-	for _, id := range append(followers, leader) {
+// clearCuts deletes any cut an earlier run left behind on these brokers. It
+// ignores errors, most of which mean there was no cut to delete; a missing
+// image shows up when the cut starts.
+func clearCuts(brokers []int32, c config) {
+	for _, id := range brokers {
 		nft(c, fmt.Sprintf("kafka-%d", id), "", "delete", "table", "inet", cutTable)
 	}
 }

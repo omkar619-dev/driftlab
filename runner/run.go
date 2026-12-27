@@ -66,10 +66,13 @@ type activeFault struct {
 // faults.go give the real one, which works through franz-go and docker; the
 // tests give a fake.
 type cluster interface {
-	// prepare waits for three live brokers, creates the topic, waits until
-	// every broker shows a leader for each of its partitions, and clears any
-	// fault of this kind that an earlier run left behind.
-	prepare(ctx context.Context, topic string, partitions int32, kind string) error
+	// prepare waits for three live brokers, and clears any fault of this
+	// kind that an earlier run left behind.
+	prepare(ctx context.Context, kind string) error
+
+	// newTopic creates the run's topic, and waits until every broker shows a
+	// leader for each of its partitions.
+	newTopic(ctx context.Context, topic string, partitions int32) error
 
 	// startFault puts a fault in place and records its lines. It returns once
 	// the fault has taken hold. The fault then ends by itself, once its hold
@@ -88,19 +91,19 @@ type cluster interface {
 // stderr, and the runner's own report at the end, go to logs.
 //
 // It returns an error if the run couldn't be carried out as planned: the
-// cluster wasn't ready, the fault failed, the driver broke, or the final
-// read did. A driver that broke after its ready leaves a history that says
-// how, with no final read, so the checker calls the run invalid. One that
-// broke before its ready leaves no history: no run began (DESIGN.md, When a
-// driver breaks).
+// cluster wasn't ready, the topic couldn't be created, the fault failed, the
+// driver broke, or the final read did. A driver that broke after its ready
+// leaves a history that says how, with no final read, so the checker calls
+// the run invalid. One that broke before its ready leaves no history: no run
+// began (DESIGN.md, When a driver breaks).
 func run(p plan, cl cluster, out, logs io.Writer) error {
 	ctx := context.Background()
 	rec := newRecorder(out, p.metaLine())
 
-	// 1. The cluster: three live brokers, the run's topic with a leader for
-	// each partition, and no fault left over from an earlier run.
+	// 1. The cluster: three live brokers, and no fault left over from an
+	// earlier run.
 	pctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	err := cl.prepare(pctx, p.topic, p.partitions, p.fault.kind)
+	err := cl.prepare(pctx, p.fault.kind)
 	cancel()
 	if err != nil {
 		return err
@@ -155,14 +158,26 @@ func run(p plan, cl cluster, out, logs io.Writer) error {
 		return broke(err)
 	}
 
-	// 3. The reader, if the scenario has one.
+	// 3. The run's topic, with a leader for each partition. It comes only
+	// now, because the driver can take seconds to get ready, and a fault
+	// means the most to a young topic: its followers may not have copied
+	// anything yet (DESIGN.md, A run).
+	tctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	err = cl.newTopic(tctx, p.topic, p.partitions)
+	cancel()
+	if err != nil {
+		d.kill()
+		return err
+	}
+
+	// 4. The reader, if the scenario has one.
 	if p.reader {
 		if err := send(subscribeCmd); err != nil {
 			return broke(err)
 		}
 	}
 
-	// 4. The values, one publish at a time, value v to partition (v - 1)
+	// 5. The values, one publish at a time, value v to partition (v - 1)
 	// mod the partition count. Each waits until it is due, an interval after
 	// the one before it was, and until that one was taken, so a client that
 	// stops taking values shows as a gap between them (DESIGN.md, Pace). The
@@ -197,7 +212,7 @@ func run(p plan, cl cluster, out, logs io.Writer) error {
 		sent = append(sent, began)
 	}
 
-	// 5. Close the writer, which the driver does once it has reported on
+	// 6. Close the writer, which the driver does once it has reported on
 	// every value, and wait for the fault to end. A live fault that failed
 	// is reported only now, as in the drivers.
 	if err := send(closeWriterCmd); err != nil {
@@ -211,7 +226,7 @@ func run(p plan, cl cluster, out, logs io.Writer) error {
 		}
 	}
 
-	// 6. Give the reader until it reaches the end of the topic, or until
+	// 7. Give the reader until it reaches the end of the topic, or until
 	// the grace runs out, and stop it. Then close the driver's stdin, and
 	// wait for it to exit.
 	if p.reader {
@@ -224,7 +239,7 @@ func run(p plan, cl cluster, out, logs io.Writer) error {
 		return broke(err)
 	}
 
-	// 7. Read the topic back with the witness.
+	// 8. Read the topic back with the witness.
 	if err := cl.readBack(ctx, rec, p.topic, p.partitions); err != nil {
 		return err
 	}

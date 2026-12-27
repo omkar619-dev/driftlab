@@ -1112,14 +1112,14 @@ a value over to its acknowledgement:
 - **No crash met the empty follower.** In the `leader-kill-live` runs, with either settings, the
   leader died 1.7 to 2.2 seconds after the topic was created, and 7.4 in the first run, where one
   broker was 4.1 seconds behind the others in creating it and the runner waited (see Proof results).
-  In the Go drivers' runs it was about 0.6. The runner creates the topic before it starts the
-  driver, and a container, Java and two clients take more than a second to come up. By then both
-  followers had copied all but the last few messages, so the state that cost sarama, kafka-go and
-  librdkafka everything written so far, waiting for the leader alone, never came up. It still can at
-  that age: sarama's thin driver met it inside a container, about 1.5 seconds in. But it makes this
-  row milder on kafka-clients than on the Go clients. Creating the topic only once the driver is
-  `ready` would even most of that out; that is to be decided before every client runs through the
-  runner (Driver split, step 6).
+  In the Go drivers' runs it was about 0.6. The runner still created the topic before it started the
+  driver then, and a container, Java and two clients take more than a second to come up. By then
+  both followers had copied all but the last few messages, so the state that cost sarama, kafka-go
+  and librdkafka everything written so far, waiting for the leader alone, never came up. It still
+  can at that age: sarama's thin driver met it inside a container, about 1.5 seconds in. But it
+  makes this row milder on kafka-clients than on the Go clients. The runner has created the topic
+  only once the driver is `ready` since (Driver split, A run), and this row is run again with the
+  others in step 6.
 
 ## Blnk results
 
@@ -1378,7 +1378,7 @@ stays the only interface.
 
 | Command | Fields | The driver |
 |---|---|---|
-| `setup` | `protocol`, `brokers`, `topic`, `partitions`, `settings`, `options` | makes its producer with the named settings and options |
+| `setup` | `protocol`, `brokers`, `topic`, `partitions`, `settings`, `options` | makes its producer with the named settings and options; the topic doesn't exist yet |
 | `subscribe` | | starts its reader on every partition from offset 0, with no group and no committed offsets |
 | `publish` | `value`, `partition` | hands the value to its producer, for that partition |
 | `close-writer` | | closes its producer, once it has reported what became of every value |
@@ -1416,21 +1416,30 @@ runner's lines marked `cmd` and the driver's `event`:
 {"event":"deliver","value":1,"partition":0,"offset":0,"poll":1}
 ```
 
-**A run.** The runner does what each driver's main loop does now, in the same order:
+**A run.** The runner does what each driver's main loop does now, in the same order but for the
+topic:
 
-1. It waits for three live brokers, creates the topic, waits until every broker shows its leaders,
-   and clears any freeze or cut an earlier run left behind.
+1. It waits for three live brokers, and clears any freeze or cut an earlier run left behind.
 2. It starts the driver and sends `setup`. On `ready` it writes the meta line.
-3. If the scenario has a reader, it sends `subscribe` and waits for `subscribed`.
-4. It sends the values, one `publish` at a time, and starts the fault before the scenario's value.
-5. It sends `close-writer`, waits for `writer-closed`, and waits for the fault to end.
-6. It waits until the reader has reached where the witness says each partition ends, and the ends
+3. It creates the topic, and waits until every broker shows its leaders.
+4. If the scenario has a reader, it sends `subscribe` and waits for `subscribed`.
+5. It sends the values, one `publish` at a time, and starts the fault before the scenario's value.
+6. It sends `close-writer`, waits for `writer-closed`, and waits for the fault to end.
+7. It waits until the reader has reached where the witness says each partition ends, and the ends
    haven't moved when it asks again, or until the grace runs out. That is how drivers/kafkago,
    drivers/confluent and drivers/franzgo/faults wait now; drivers/sarama waited for its last
    acknowledged offsets instead, which leave out a value stored without an acknowledgement. Then it
    sends `stop-reader`, waits for `reader-stopped`, closes the driver's stdin and waits for it to
    exit.
-7. It reads the topic back with the witness.
+8. It reads the topic back with the witness.
+
+**The topic comes after `ready`.** Until 2026-12-27 the runner created the topic first, as the
+drivers do. But a driver in a container can take more than a second to get ready, and
+`leader-kill-live` is about a topic so young that its followers may have copied nothing yet. On
+kafka-clients the topic was 1.7 to 2.2 seconds old when the leader died, against about 0.6 in the Go
+drivers' runs, and no crash met such a follower (see kafka-clients results). Now a driver can take
+as long as it needs, and only the reader's start still adds to the topic's age. In return, a driver
+can't look its topic up during `setup`. None of the three does, so `protocol` stays at 1.
 
 **Pace.** The runner sends one value every interval, 10 ms unless the scenario sets one. Each value
 is due an interval after the one before it was due, not after it was taken, so neither the pipe nor

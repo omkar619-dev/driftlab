@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"regexp"
@@ -16,12 +17,17 @@ import (
 
 // fakeCluster is a cluster for the tests. Its topic holds what stored says,
 // as if the driver had written it there, and its faults only record their
-// two lines. It notes what the run asks of it, in order.
+// two lines. It notes what the run asks of it, in order, and, when a test
+// gives it the run's history, how far that had got when the topic came.
 type fakeCluster struct {
-	stored map[int32][]uint64 // each partition's values, in offset order
+	stored  map[int32][]uint64 // each partition's values, in offset order
+	down    error              // what prepare returns
+	noTopic error              // what newTopic returns
+	history *bytes.Buffer      // the run's history, or nil
 
-	mu    sync.Mutex
-	calls []string
+	mu      sync.Mutex
+	calls   []string
+	atTopic string // the history when newTopic was called
 }
 
 func (fc *fakeCluster) note(call string) {
@@ -37,9 +43,17 @@ func (fc *fakeCluster) called() []string {
 	return slices.Clone(fc.calls)
 }
 
-func (fc *fakeCluster) prepare(ctx context.Context, topic string, partitions int32, kind string) error {
-	fc.note(fmt.Sprintf("prepare %s %d %q", topic, partitions, kind))
-	return nil
+func (fc *fakeCluster) prepare(ctx context.Context, kind string) error {
+	fc.note(fmt.Sprintf("prepare %q", kind))
+	return fc.down
+}
+
+func (fc *fakeCluster) newTopic(ctx context.Context, topic string, partitions int32) error {
+	fc.note(fmt.Sprintf("new topic %s %d", topic, partitions))
+	if fc.history != nil {
+		fc.atTopic = fc.history.String()
+	}
+	return fc.noTopic
 }
 
 // startFault records the fault's invoke at once, and its ok once the hold is
@@ -160,17 +174,18 @@ func sameLines(t *testing.T, got, want []string) {
 
 // A whole run, with a reader and a fault that starts on the loop, before
 // value 2. The driver is the sync fake, which reports on each value before
-// it answers, so every line has a known place. Each publish's invoke still
-// comes before what the driver reported about it, the fault's two lines
-// bracket the values sent while it held, and the run asks for the ends only
-// once the fault is over.
+// it answers, so every line has a known place. The topic comes once the
+// driver is ready, which writes the meta line, and before the reader
+// subscribes. Each publish's invoke still comes before what the driver
+// reported about it, the fault's two lines bracket the values sent while it
+// held, and the run asks for the ends only once the fault is over.
 func TestRun(t *testing.T) {
 	p := testPlan(t, "sync")
 	p.n, p.partitions = 3, 2
 	p.options = map[string]string{"produce_timeout": "2s"}
 	p.fault = fault{kind: "pause", at: 2, hold: testHold}
-	fc := &fakeCluster{stored: map[int32][]uint64{0: {1, 3}, 1: {2}}}
 	var out, logs bytes.Buffer
+	fc := &fakeCluster{stored: map[int32][]uint64{0: {1, 3}, 1: {2}}, history: &out}
 	if err := run(p, fc, &out, &logs); err != nil {
 		t.Fatal(err)
 	}
@@ -196,7 +211,9 @@ func TestRun(t *testing.T) {
 	}
 	sameLines(t, untimed(t, out.String()), want)
 
-	calls := []string{`prepare driftlab-test 2 "pause"`, "start pause", "end pause", "ends", "ends", "read back"}
+	sameLines(t, untimed(t, fc.atTopic), want[:1])
+
+	calls := []string{`prepare "pause"`, "new topic driftlab-test 2", "start pause", "end pause", "ends", "ends", "read back"}
 	if got := fc.called(); !slices.Equal(got, calls) {
 		t.Errorf("asked the cluster %q, want %q", got, calls)
 	}
@@ -230,7 +247,7 @@ func TestRunPublishOnly(t *testing.T) {
 	}
 	sameLines(t, untimed(t, out.String()), want)
 
-	calls := []string{`prepare driftlab-test 1 ""`, "read back"}
+	calls := []string{`prepare ""`, "new topic driftlab-test 1", "read back"}
 	if got := fc.called(); !slices.Equal(got, calls) {
 		t.Errorf("asked the cluster %q, want %q", got, calls)
 	}
@@ -276,10 +293,47 @@ func TestRunTimeout(t *testing.T) {
 	}
 }
 
+// A run that can't get its brokers writes no history, and never starts its
+// driver: this one's doesn't exist, so starting it would give another error.
+// A run that can't get its topic, once its driver is ready, has written the
+// meta line and stops there, with no final read, so the checker calls it
+// invalid.
+func TestRunNeedsItsCluster(t *testing.T) {
+	down := errors.New("the cluster never listed 3 live brokers")
+	noTopic := errors.New("creating topic driftlab-test: INVALID_REPLICATION_FACTOR")
+	for _, tc := range []struct {
+		name  string
+		fc    *fakeCluster
+		want  error
+		lines int      // how long the history is
+		calls []string // what the run asked of the cluster
+	}{
+		{"no brokers", &fakeCluster{down: down}, down, 0, []string{`prepare ""`}},
+		{"no topic", &fakeCluster{noTopic: noTopic}, noTopic, 1, []string{`prepare ""`, "new topic driftlab-test 1"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := testPlan(t, "sync")
+			if tc.fc.down != nil {
+				p.driver = []string{"no-such-driver"}
+			}
+			var out, logs bytes.Buffer
+			if err := run(p, tc.fc, &out, &logs); !errors.Is(err, tc.want) {
+				t.Errorf("got error %v, want %v", err, tc.want)
+			}
+			if got := len(untimed(t, out.String())); got != tc.lines {
+				t.Errorf("wrote %d lines, want %d:\n%s", got, tc.lines, out.String())
+			}
+			if got := tc.fc.called(); !slices.Equal(got, tc.calls) {
+				t.Errorf("asked the cluster %q, want %q", got, tc.calls)
+			}
+		})
+	}
+}
+
 // A driver that breaks ends the run. After its ready, the history says how
 // it broke and has no final read, and the run first waits for the fault to
 // end, so no broker is left faulted. Before its ready, no run began, so
-// there is no history at all.
+// there is no history at all, and no topic.
 func TestRunBreaks(t *testing.T) {
 	for _, tc := range []struct {
 		fake  string
@@ -293,12 +347,12 @@ func TestRunBreaks(t *testing.T) {
 			fault: fault{kind: "pause", at: 1, hold: testHold, live: true},
 			want:  "the driver broke: answered publish 1 with taken 2",
 			broke: `{"process":"driver","type":"info","f":"broke","error":"answered publish 1 with taken 2"}`,
-			calls: []string{`prepare driftlab-test 1 "pause"`, "start pause", "end pause"},
+			calls: []string{`prepare "pause"`, "new topic driftlab-test 1", "start pause", "end pause"},
 		},
 		{
 			fake:  "reports-first",
 			want:  "the driver broke: wrote error before ready",
-			calls: []string{`prepare driftlab-test 1 ""`},
+			calls: []string{`prepare ""`},
 		},
 	} {
 		t.Run(tc.fake, func(t *testing.T) {
