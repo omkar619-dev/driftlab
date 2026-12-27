@@ -1469,7 +1469,8 @@ The thin driver is `drivers/sarama/thin/`, a second command in the sarama module
 the three `.mod` files pin its sarama too, as they pin drivers/sarama's. The calibration script,
 `scripts/sarama-calibrate.sh`, now builds it once for each of them and runs every scenario through
 the runner with `-settings idempotent`, the settings drivers/sarama was calibrated with. It keeps
-each run's stderr, with the driver's log and the pipe check, beside the run's history.
+each run's stderr, with the driver's log, the pace check and the pipe check, beside the run's
+history.
 
 **Proof results.** On 2026-11-22, at commit `1dd411e`, against apache/kafka 4.3.1 on the New PC, the
 runner and the thin driver gave both known results again.
@@ -1514,6 +1515,34 @@ runner and the thin driver gave both known results again.
   pipe shows only in the shortest gaps: a tenth took 1.13 ms or less in the direct runs and 1.30 ms
   or less in the container's, which differ by about the 0.18 ms Docker adds. The runner has held
   every run to its interval since, whatever the pipe and the wait cost (Pace).
+
+**The proof again, after both fixes.** On 2026-12-27, at commit `2373e83`, the runner went through
+the proof once more, on the same machine and the same Kafka, with cold starts added. The script and
+a table of the ten cold starts are in https://github.com/omkar619-dev/driftlab/pull/4.
+
+- The runner of `1dd411e` and the fixed one took turns at `timeout-control` on d0755db, five runs
+  each, each run just after all three brokers had started. The brokers' own logs say when each of
+  them created the run's topic, and in eight of the ten runs one broker was 4.0 to 10.0 seconds
+  behind the first. The old runner had four of those, and sent its first value 3.8 to 7.2 seconds
+  before the slow broker had the topic in every one. In one of them that broker led the partition,
+  and 680 of the 3,200 publishes failed, all among the first 693 values: 536 with `code` 3, and 144
+  turned away as out of order. The fixed runner had the other four, two of them with the slow broker
+  as the leader. It waited each time, and sent its first value 0.1 to 0.3 seconds after the last
+  broker had the topic. None of the 16,000 publishes in its five runs failed.
+- The pace check gave 1.000 ms at the median in all six `leader-kill-live` runs, and 1.012 to 1.019
+  ms at the 90th percentile. Their 20,000 values took 20.1 to 20.2 seconds, where November's took
+  27.3 to 32.9. Inside a container a round trip still took longer, 0.224 ms at the median against
+  0.063 to 0.065 ms, and no longer changed the pace. All 36 calibration runs kept their 10 ms at the
+  median too.
+- In those six runs, sarama's defaults on v1.61.1 lost acknowledged messages every time: 14, 539,
+  535, 1 and 2 with the driver started directly, and 538 with it inside a container. Each time the
+  new leader reused exactly that many offsets the old one had acknowledged. In the three largest,
+  the follower that took over had copied nothing, as in the November runs that lost 521 and 522;
+  they lost more because more values went out before the leader died.
+- `scripts/sarama-calibrate.sh` came out as expected in all 36 runs. `followers-cut-single` failed
+  all three times on d0755db and on v1.61.0, each run with two lost writes, two inconsistent offsets
+  and two nonmonotonic sends. In `followers-cut`, those two builds had 425 to 1,274 publishes turned
+  away as out of order, and the fixed builds had none in any of their 18 runs.
 
 **Java and Python.** Each runs in a Docker image, pinned the way a `.mod` file pins a Go driver:
 the base image by digest, the client library by exact version, and that version in the image's tag.
