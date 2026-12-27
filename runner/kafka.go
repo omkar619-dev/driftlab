@@ -51,9 +51,9 @@ func (k *kafka) close() {
 	k.adm.Close()
 }
 
-// prepare gets the cluster ready for a run, as the start of each driver's
-// run did, within the 30 seconds that run gives it.
-func (k *kafka) prepare(ctx context.Context, topic string, partitions int32, kind string) error {
+// prepare gets the cluster ready for a run, within the 30 seconds that run
+// gives it.
+func (k *kafka) prepare(ctx context.Context, kind string) error {
 	// A broker that an earlier run froze and never thawed, because the run
 	// was stopped mid-freeze, doesn't answer, so a freeze run thaws any first.
 	if kind == "pause" {
@@ -66,18 +66,25 @@ func (k *kafka) prepare(ctx context.Context, topic string, partitions int32, kin
 	if err != nil {
 		return err
 	}
-	if err := createTopic(ctx, k.adm, topic, partitions); err != nil {
-		return fmt.Errorf("%w (is the cluster up? docker compose -f deploy/kafka.yaml up -d)", err)
-	}
-	if err := waitForLeaders(ctx, k.adm, brokers, topic, partitions); err != nil {
-		return err
-	}
 	// A cut that an earlier run left behind would stall this run before its
 	// own fault starts, so a cut run clears any first.
 	if kind == "cut" {
-		clearCuts(ctx, k.adm, topic, k.c)
+		clearCuts(brokers, k.c)
 	}
 	return nil
+}
+
+// newTopic creates the run's topic, also within 30 seconds. It asks for the
+// brokers again, because the driver has started since prepare did.
+func (k *kafka) newTopic(ctx context.Context, topic string, partitions int32) error {
+	brokers, err := waitForBrokers(ctx, k.adm, replicas)
+	if err != nil {
+		return err
+	}
+	if err := createTopic(ctx, k.adm, topic, partitions); err != nil {
+		return err
+	}
+	return waitForLeaders(ctx, k.adm, brokers, topic, partitions)
 }
 
 // ends asks the witness where each partition ends.

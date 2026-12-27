@@ -302,6 +302,13 @@ docker build -t driftlab-java:4.4.0 drivers/java
 ./bin/driftlab check java.jsonl
 ```
 
+The Python driver runs the same way. This builds its image, with kafka-python 3.0.13, and the
+Dockerfile says how to build one with 2.3.3:
+
+```bash
+docker build -t driftlab-python:3.0.13 drivers/python
+```
+
 `./bin/driftlab-run -h` lists the scenarios, and `scripts/kafka-table.sh` runs one client through
 the five faults of the table above, three times each.
 
@@ -347,8 +354,8 @@ bash scripts/blnk-pg-lockdemo.sh
   confluent-kafka-go are checked, and the fault tables of all four are done, each with its
   strongest settings and with its defaults, which for franz-go are the same, and summed up in the
   table above. A relay driver tests programs that copy topics between clusters.
-- Clients in other languages run through the runner. Kafka's own Java client is done, and Python
-  comes next.
+- Clients in other languages run through the runner. Kafka's own Java client is done. The Python
+  driver, for kafka-python, is written, and its runs come next.
 - v2, ledgers, has started with Blnk: three issues found with probes, all three fixed in v0.15.9,
   with a driver and ledger checks next.
 
