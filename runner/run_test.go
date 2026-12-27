@@ -200,9 +200,9 @@ func TestRun(t *testing.T) {
 	if got := fc.called(); !slices.Equal(got, calls) {
 		t.Errorf("asked the cluster %q, want %q", got, calls)
 	}
-	pipe := regexp.MustCompile(`\npipe check: publish to taken took \S+ at the median and \S+ at the slowest, over 3 values\n$`)
-	if !pipe.MatchString(logs.String()) {
-		t.Errorf("the log doesn't end with the pipe check of 3 values:\n%s", logs.String())
+	checks := regexp.MustCompile(`\npace check: a value every \S+ at the median and \S+ at the 90th percentile, for an interval of 1ms\npipe check: publish to taken took \S+ at the median and \S+ at the slowest, over 3 values\n$`)
+	if !checks.MatchString(logs.String()) {
+		t.Errorf("the log doesn't end with the pace check and the pipe check of 3 values:\n%s", logs.String())
 	}
 }
 

@@ -32,8 +32,8 @@
 # Each scenario runs on every build back to back, so the rows to compare sit
 # together and a busy moment on the machine lands on every build. Each run's
 # history, verdict and log land in runs/sarama-calibrate/: the log is the
-# runner's stderr, with the driver's log and the pipe check. It exits 0 when
-# every verdict is as expected, and 1 when any is not.
+# runner's stderr, with the driver's log, the pace check and the pipe check.
+# It exits 0 when every verdict is as expected, and 1 when any is not.
 set -u
 cd "$(dirname "$0")/.." || exit 1
 

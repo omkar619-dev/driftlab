@@ -26,8 +26,8 @@ import (
 
 // scenario is one experiment. With reader set, the driver reads the topic
 // while it is written. A non-zero partitions or n replaces the -partitions
-// or -n flag. A non-zero interval is the pause after each value unless
-// -interval sets one, and the pause is 10 milliseconds otherwise. options
+// or -n flag. A non-zero interval is the time from one value to the next
+// unless -interval sets one, and it is 10 milliseconds otherwise. options
 // are the scenario's own changes to single producer settings, which -option
 // can change again. The fault, if the scenario has one, is as run.go
 // describes it, and -hold can change how long it lasts.
@@ -130,7 +130,7 @@ func defineFlags(fs *flag.FlagSet) *cli {
 	fs.StringVar(&c.scenario, "scenario", "control", "the scenario to run: "+names)
 	fs.Uint64Var(&c.n, "n", 100, "number of values to publish, unless the scenario sets it")
 	fs.IntVar(&c.partitions, "partitions", 3, "number of partitions in the run's topic, unless the scenario sets it")
-	fs.DurationVar(&c.interval, "interval", 0, "the pause after each value is taken; 0 keeps the scenario's own, or 10ms")
+	fs.DurationVar(&c.interval, "interval", 0, "the time from one value to the next; 0 keeps the scenario's own, or 10ms")
 	fs.DurationVar(&c.hold, "hold", 0, "how long the fault lasts: how long the cut or the freeze holds, or how long a killed broker stays down; 0 keeps the scenario's own")
 	fs.DurationVar(&c.grace, "grace", 10*time.Second, "how long the driver's reader gets to catch up before the final read")
 	fs.StringVar(&c.settings, "settings", "defaults", "the named set of producer settings the driver writes with: defaults, the client as it ships, or a name the driver knows, such as sarama's idempotent")
