@@ -23,7 +23,7 @@ type plan struct {
 	topic      string            // the run's own topic, a new one for each run
 	n          uint64            // how many values to send
 	partitions int32             // how many partitions the topic has
-	interval   time.Duration     // the pause after each value is taken
+	interval   time.Duration     // the time from one value to the next
 	reader     bool              // the driver reads the topic while it is written
 	settings   string            // the named set of producer settings
 	options    map[string]string // the scenario's changes to single settings
@@ -67,8 +67,8 @@ type activeFault struct {
 // tests give a fake.
 type cluster interface {
 	// prepare waits for three live brokers, creates the topic, waits until
-	// each of its partitions has a leader, and clears any fault of this kind
-	// that an earlier run left behind.
+	// every broker shows a leader for each of its partitions, and clears any
+	// fault of this kind that an earlier run left behind.
 	prepare(ctx context.Context, topic string, partitions int32, kind string) error
 
 	// startFault puts a fault in place and records its lines. It returns once
@@ -120,11 +120,16 @@ func run(p plan, cl cluster, out, logs io.Writer) error {
 	if err != nil {
 		return err
 	}
-	// ft is the fault, once it has started. trips holds how long each
-	// publish took to be taken, for the pipe check, which comes last.
+	// ft is the fault, once it has started. sent holds when each publish was
+	// sent, and trips how long it took to be taken, for the pace check and
+	// the pipe check, which come last.
 	var ft *activeFault
+	var sent []time.Time
 	var trips []time.Duration
-	defer func() { pipeCheck(logs, trips) }()
+	defer func() {
+		paceCheck(logs, p.interval, sent)
+		pipeCheck(logs, trips)
+	}()
 
 	// send records a command, sends it, and waits for its answer.
 	send := func(c command) error {
@@ -158,11 +163,11 @@ func run(p plan, cl cluster, out, logs io.Writer) error {
 	}
 
 	// 4. The values, one publish at a time, value v to partition (v - 1)
-	// mod the partition count. After each is taken, the run pauses for the
-	// interval, so a client that stops taking values shows as a gap between
-	// them (DESIGN.md, Pace). The fault starts just before its value, and a
-	// run that declares the timeout starts watching for it once the fault is
-	// in place.
+	// mod the partition count. Each waits until it is due, an interval after
+	// the one before it was, and until that one was taken, so a client that
+	// stops taking values shows as a gap between them (DESIGN.md, Pace). The
+	// fault starts just before its value, and a run that declares the timeout
+	// starts watching for it once the fault is in place.
 	start := func() (*activeFault, error) {
 		started, err := cl.startFault(ctx, rec, p.topic, p.fault)
 		if err == nil && p.fault.timeout {
@@ -170,7 +175,9 @@ func run(p plan, cl cluster, out, logs io.Writer) error {
 		}
 		return started, err
 	}
+	pc := newPace(p.interval)
 	for v := uint64(1); v <= p.n; v++ {
+		pc.wait()
 		if p.fault.kind != "" && v == p.fault.at {
 			if p.fault.live {
 				ft = startLive(start)
@@ -178,6 +185,7 @@ func run(p plan, cl cluster, out, logs io.Writer) error {
 				d.kill()
 				return err
 			}
+			pc.restart() // a fault that starts on the loop held this value back
 		}
 		pub := newPublish(v, int32((v-1)%uint64(p.partitions)))
 		rec.sent(pub)
@@ -186,7 +194,7 @@ func run(p plan, cl cluster, out, logs io.Writer) error {
 			return broke(err)
 		}
 		trips = append(trips, time.Since(began))
-		time.Sleep(p.interval)
+		sent = append(sent, began)
 	}
 
 	// 5. Close the writer, which the driver does once it has reported on
@@ -376,8 +384,9 @@ func waitForReader(ctx context.Context, cl cluster, pr *progress, topic string, 
 
 // pipeCheck writes, at the end of the runner's stderr, how long a publish
 // took to be taken: the median and the slowest. That round trip crosses the
-// pipe both ways, and the next value waits for it, so it shows how much the
-// split slows the stream (DESIGN.md, The pipe check).
+// pipe both ways. It slows the run only when it takes longer than the
+// interval, because the next value waits for it (DESIGN.md, The pace check
+// and the pipe check).
 func pipeCheck(logs io.Writer, trips []time.Duration) {
 	if len(trips) == 0 {
 		return

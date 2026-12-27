@@ -1,14 +1,16 @@
 // The real cluster: the three brokers of deploy/kafka.yaml, which the runner
 // reaches through franz-go, its witness, with the admin requests going
 // through kmsg, as in the drivers. Everything from waitForBrokers down is
-// the drivers' own code, moved here unchanged; the faults are in faults.go
-// (DESIGN.md, Driver split).
+// the drivers' own code, moved here unchanged, but for waitForLeaders, which
+// now asks every broker; the faults are in faults.go (DESIGN.md, Driver
+// split).
 
 package main
 
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -60,13 +62,14 @@ func (k *kafka) prepare(ctx context.Context, topic string, partitions int32, kin
 	// A broker that an earlier run killed needs a few seconds after its
 	// restart to register again, and the topic can't get its copies without
 	// it.
-	if err := waitForBrokers(ctx, k.adm, replicas); err != nil {
+	brokers, err := waitForBrokers(ctx, k.adm, replicas)
+	if err != nil {
 		return err
 	}
 	if err := createTopic(ctx, k.adm, topic, partitions); err != nil {
 		return fmt.Errorf("%w (is the cluster up? docker compose -f deploy/kafka.yaml up -d)", err)
 	}
-	if err := waitForLeaders(ctx, k.adm, topic, partitions); err != nil {
+	if err := waitForLeaders(ctx, k.adm, brokers, topic, partitions); err != nil {
 		return err
 	}
 	// A cut that an earlier run left behind would stall this run before its
@@ -89,19 +92,23 @@ func (k *kafka) readBack(ctx context.Context, rec *recorder, topic string, parti
 }
 
 // waitForBrokers waits until the cluster lists at least want brokers as
-// alive. The metadata request asks about no topics, only brokers, and a
-// broker that is down or fenced isn't listed.
-func waitForBrokers(ctx context.Context, cl *kgo.Client, want int) error {
+// alive, and returns their ids. The metadata request asks about no topics,
+// only brokers, and a broker that is down or fenced isn't listed.
+func waitForBrokers(ctx context.Context, cl *kgo.Client, want int) ([]int32, error) {
 	for {
 		req := kmsg.NewPtrMetadataRequest()
 		req.Topics = []kmsg.MetadataRequestTopic{} // empty, not nil: no topics
 		resp, err := req.RequestWith(ctx, cl)
 		if err == nil && len(resp.Brokers) >= want {
-			return nil
+			ids := make([]int32, len(resp.Brokers))
+			for i, b := range resp.Brokers {
+				ids[i] = b.NodeID
+			}
+			return ids, nil
 		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("the cluster never listed %d live brokers: %w (is it up? docker compose -f deploy/kafka.yaml up -d)", want, ctx.Err())
+			return nil, fmt.Errorf("the cluster never listed %d live brokers: %w (is it up? docker compose -f deploy/kafka.yaml up -d)", want, ctx.Err())
 		case <-time.After(250 * time.Millisecond):
 		}
 	}
@@ -130,22 +137,36 @@ func createTopic(ctx context.Context, cl *kgo.Client, topic string, partitions i
 	return nil
 }
 
-// waitForLeaders waits until every partition of the new topic has a leader.
-// Creating a topic returns once the controller has recorded it, which can be
-// a moment before every broker knows about it.
-func waitForLeaders(ctx context.Context, cl *kgo.Client, topic string, partitions int32) error {
-	for {
+// waitForLeaders waits until every broker shows the new topic with a leader
+// for each partition. Creating a topic returns once the controller has
+// recorded it, and each broker then hears of it in its own time. A client can
+// ask any of them, and a broker that hasn't heard yet turns its values away
+// with UNKNOWN_TOPIC_OR_PARTITION, so one broker's answer isn't enough
+// (DESIGN.md, Proof results).
+func waitForLeaders(ctx context.Context, cl *kgo.Client, brokers []int32, topic string, partitions int32) error {
+	return waitForEvery(ctx, brokers, topic, func(ctx context.Context, broker int32) bool {
 		req := kmsg.NewPtrMetadataRequest()
 		t := kmsg.NewMetadataRequestTopic()
 		t.Topic = kmsg.StringPtr(topic)
 		req.Topics = append(req.Topics, t)
-		resp, err := req.RequestWith(ctx, cl)
-		if err == nil && allLed(resp, partitions) {
+		resp, err := req.RequestWith(ctx, cl.Broker(int(broker)))
+		return err == nil && allLed(resp, partitions)
+	})
+}
+
+// waitForEvery waits until knows has said yes for every broker. A broker that
+// has said yes isn't asked again. If the time runs out, the error names the
+// brokers that never did.
+func waitForEvery(ctx context.Context, brokers []int32, topic string, knows func(ctx context.Context, broker int32) bool) error {
+	left := slices.Clone(brokers)
+	for {
+		left = slices.DeleteFunc(left, func(b int32) bool { return knows(ctx, b) })
+		if len(left) == 0 {
 			return nil
 		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("topic %s: its partitions never all got a leader: %w", topic, ctx.Err())
+			return fmt.Errorf("topic %s: brokers %v never showed a leader for each of its partitions: %w", topic, left, ctx.Err())
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
