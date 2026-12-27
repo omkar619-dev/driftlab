@@ -9,8 +9,9 @@
 > transaction it answered `QUEUED` can be lost when its API server stops, and two smaller bugs
 > came up on the way. Blnk has since fixed all three (see Blnk results). The driver split is under
 > way: it moves the faults and the final read out of the Go drivers into one runner, so that Kafka's
-> Java and Python clients can run the same faults. The runner has passed its proof, and the Java
-> driver is written (see Driver split).
+> Java and Python clients can run the same faults (see Driver split). The runner has passed its
+> proof, and Kafka's own Java client has come through all five faults clean (see kafka-clients
+> results). Python comes next.
 
 ## What driftlab is
 
@@ -1061,6 +1062,65 @@ its acknowledgement:
   40.4, and acknowledgements resumed as soon as it did. The reader still came back 17.2 to 18.4
   seconds after the kill: the fix doesn't touch issue 1531.
 
+## kafka-clients results
+
+kafka-clients, Kafka's own Java client, was the first to run the five faults through the runner, on
+2026-12-27 at commit `492a2f8`, with `scripts/kafka-table.sh`. It ran on 4.4.0, from the image
+`driftlab-java:4.4.0` on Java 25.0.5.1, against apache/kafka 4.3.1, each fault on a one-partition
+topic with a solo helper reading. Its defaults are already its strongest settings, an idempotent
+producer that waits for every in-sync copy, so it has one column. A wait is the longest from handing
+a value over to its acknowledgement:
+
+| Scenario | kafka-clients' defaults |
+|---|---|
+| `leader-kill-live` | clean ×3; the writer waited 9.6 to 15.5 s |
+| `leader-kill-steady` | clean ×3; the writer waited 9.4 to 12.2 s |
+| `followers-pause` | clean ×3; the writer waited 25.2 to 25.3 s |
+| `follower-pause` | clean ×3; the writer waited 7.8 to 11.1 s |
+| `follower-cut` | clean ×3; the writer waited 37.7 to 44.8 s |
+
+- **The settings check passed.** Before those rows, `leader-kill-live` ran five times with the
+  leader's acknowledgement alone (`-settings acks-one`). One run lost the last four messages the
+  leader had acknowledged, offsets 520 to 523, and the brokers' own logs agree: when the leader
+  died, both followers were asking it for offset 520. The other four runs lost nothing, because the
+  follower that took over had every acknowledged message, though in one of them the other follower
+  was six behind.
+- **Without idempotence, all five of those crashes also changed the order.** kafka-clients had five
+  batches in flight when the leader died, as many as it allows, and all five failed. It puts a
+  failed batch back at the front of its queue (`RecordAccumulator.reenqueue`), so batches that fail
+  one after another come out in reverse, and four runs stored all five that way. In the run that
+  lost messages, the batches were turned away several more times before the new leader took them,
+  which turned them round again and again, and four of the five ended up in reverse. The checker
+  reports each step back as a `nonmonotonic-send`. Kafka's docs warn of this for retries without
+  idempotence, and `acks=1` alone is enough to bring it about: idempotence needs `acks=all`, so
+  kafka-clients then turns it off by itself.
+- **The defaults kept every promise.** All 163,500 messages of the 15 runs were acknowledged, stored
+  exactly once and in order, and delivered to the reader exactly once and in order. No send failed,
+  as with librdkafka and franz-go: kafka-clients retries for up to 2 minutes, longer than any of the
+  faults.
+- **Idempotence had work to do in seven of the 15 runs.** In four of the six crashes, the follower
+  that took over already had 5 or 6 messages that the old leader had stored but never acknowledged.
+  kafka-clients sent them again, and the new leader kept one copy of each, where librdkafka's
+  defaults, without idempotence, stored such a batch twice in three crashes of six. In each of the
+  three cuts, the leader held a batch it had already stored for 30 seconds, answered
+  REQUEST_TIMED_OUT, and was sent it again. It kept one copy there too, where kafka-go's strongest
+  settings left eight and librdkafka's defaults two.
+- **The reader kept up.** With the defaults, no message took more than half a second from its
+  acknowledgement to its delivery, leader crashes included. With the leader's acknowledgement alone
+  the reader did the waiting, as with sarama and kafka-go: 8.7 to 14.7 seconds in four of the five
+  crashes.
+- **No crash met the empty follower.** In the `leader-kill-live` runs, with either settings, the
+  leader died 1.7 to 2.2 seconds after the topic was created, and 7.4 in the first run, where one
+  broker was 4.1 seconds behind the others in creating it and the runner waited (see Proof results).
+  In the Go drivers' runs it was about 0.6. The runner creates the topic before it starts the
+  driver, and a container, Java and two clients take more than a second to come up. By then both
+  followers had copied all but the last few messages, so the state that cost sarama, kafka-go and
+  librdkafka everything written so far, waiting for the leader alone, never came up. It still can at
+  that age: sarama's thin driver met it inside a container, about 1.5 seconds in. But it makes this
+  row milder on kafka-clients than on the Go clients. Creating the topic only once the driver is
+  `ready` would even most of that out; that is to be decided before every client runs through the
+  runner (Driver split, step 6).
+
 ## Blnk results
 
 Blnk (https://github.com/blnkfinance/blnk) is an open-source double-entry ledger in Go for fintech
@@ -1963,8 +2023,10 @@ driftlab/
   ledger checks, whose Blnk driver can then follow the same split. Exit: Java and Python rows in
   README.md's table, and every Kafka row there produced through the runner. The runner was written
   by 2026-11-10 and the thin sarama driver by 2026-11-12. They passed the proof, on the New PC, on
-  2026-11-22, and again on 2026-12-27, after two fixes to the runner (see Proof results). The Java
-  driver was written by 2026-12-27; its runs come next.
+  2026-11-22, and again on 2026-12-27, after two fixes to the runner (see Proof results). Kafka's
+  Java client followed on 2026-12-27: with the leader's acknowledgement alone a leader crash lost
+  acknowledged messages, as Kafka documents, and its defaults came through all five faults clean
+  (see kafka-clients results). Python comes next.
 
 ## Beyond v0 (one line each, so v0 stays small)
 

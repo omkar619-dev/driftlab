@@ -125,11 +125,27 @@ Against confluent-kafka-go, Confluent's Go client for Kafka, at v2.16.0 with lib
 
 The first is documented behavior, not a bug.
 
-The four Kafka clients side by side, each through the same five faults on the same three-broker
+Against kafka-clients, Kafka's own Java client, at 4.4.0:
+
+- **Its default settings stored every message exactly once and in order, through every fault.** Its
+  defaults are already its strongest: an idempotent producer that waits for every in-sync copy. No
+  send failed in 15 runs. Idempotence did real work: in four of six leader crashes the new leader
+  already had 5 or 6 messages that the old one never acknowledged, and in every cut the leader
+  timed out a batch it had already stored. kafka-clients sent them again, and each was stored once.
+- **With `acks=1`, a leader crash also stores messages out of order.** Idempotence needs every
+  in-sync copy, so with `acks=1` kafka-clients turns it off by itself. Of five leader crashes, one
+  lost the last four messages the leader had acknowledged, and all five stored batches in reverse:
+  five were in flight when the leader died, and kafka-clients puts each one that fails back at the
+  front of its queue.
+
+The second is documented behavior, not a bug: Kafka's docs warn of both the loss and the order.
+
+The five Kafka clients side by side, each through the same five faults on the same three-broker
 cluster. A cell is three runs, or five for sarama's defaults in the first crash:
 
 | Client and settings | Leader crash just after the topic is created | Leader crash during steady writing | Both followers frozen | One follower frozen | One follower cut off |
 |---|---|---|---|---|---|
+| kafka-clients 4.4.0 (Java), its defaults | clean | clean | clean | clean | clean |
 | franz-go v1.22.2, its defaults | clean | clean | clean | clean | clean |
 | sarama v1.61.1, idempotent | clean | clean | clean | clean | clean |
 | sarama v1.61.1, its defaults | **lost acknowledged messages, 5 of 5** | **lost acknowledged messages, 1 of 3** | clean | clean | clean |
@@ -138,10 +154,13 @@ cluster. A cell is three runs, or five for sarama's defaults in the first crash:
 | confluent-kafka-go v2.16.0, idempotent | clean | clean | clean | clean | clean |
 | confluent-kafka-go v2.16.0, its defaults | **stored a batch twice, 1 of 3** | **stored a batch twice, 2 of 3** | clean | clean | **stored a message twice, 3 of 3** |
 
-franz-go's defaults are already its strongest settings, so it has one row. Slow recovery isn't in
-the table: sarama's idempotent producer can wait out its 30-second read timeout on a frozen broker,
-and franz-go's reader came back after a leader crash up to 5 seconds later than it could, both
-above.
+kafka-clients' and franz-go's defaults are already their strongest settings, so each has one row.
+kafka-clients ran through the runner, `driftlab-run`, in a container that starts more slowly than
+the Go drivers, so in the first column its topic was about 2 seconds old when the leader died,
+against about 0.6 for the others. The Go clients ran through drivers of their own, and will run
+through the runner too. Slow recovery isn't in the table: sarama's idempotent producer can wait out
+its 30-second read timeout on a frozen broker, and franz-go's reader came back after a leader crash
+up to 5 seconds later than it could, both above.
 
 Against kaf-relay, a program that keeps Kafka clusters in sync by copying topics, at v2.1.0
 (`2dcedd3`):
@@ -205,7 +224,8 @@ was checked on what Kafka documents instead: waiting for the leader alone, a lea
 acknowledged messages in one run of five, and waiting for every in-sync copy, in none of three.
 confluent-kafka-go was checked the same way, as its last fixed data-loss bug, from 2022, can't be
 triggered on this cluster: waiting for the leader alone, a crash lost acknowledged messages in
-three runs of five, and its idempotent producer never did.
+three runs of five, and its idempotent producer never did. So was kafka-clients: waiting for the
+leader alone, a crash lost acknowledged messages in one run of five, and with its defaults never.
 
 A fourth calibration, on 2026-10-22, against a regression that never shipped. The first commit on
 https://github.com/nats-io/nats.go/pull/2201 recreates the push ordered consumer on reconnect and
@@ -327,6 +347,8 @@ bash scripts/blnk-pg-lockdemo.sh
   confluent-kafka-go are checked, and the fault tables of all four are done, each with its
   strongest settings and with its defaults, which for franz-go are the same, and summed up in the
   table above. A relay driver tests programs that copy topics between clusters.
+- Clients in other languages run through the runner. Kafka's own Java client is done, and Python
+  comes next.
 - v2, ledgers, has started with Blnk: three issues found with probes, all three fixed in v0.15.9,
   with a driver and ledger checks next.
 
