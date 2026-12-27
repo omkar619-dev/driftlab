@@ -1775,8 +1775,9 @@ publish explains, because the ordered-consumer contract (principle 5) only holds
 stream. A hole that an acked publish does explain is a lost write, a real finding against the
 server, so it makes the run failed instead. Invalid outranks
 failed: an invalid run's anomalies are still listed, but they aren't findings until the run is
-repeated validly. Every verdict also reports how many publishes ended as `info`, so a clean verdict
-with a large blind spot is visibly weak.
+repeated validly. Every verdict also reports how many publishes are unknown, because they ended as
+`info` or because the client never said what became of them, so a clean verdict with a large blind
+spot is visibly weak.
 
 **Recovery.** When a run has faults, the checker also measures how long each consumer took, after
 the last fault ended, to receive every stream sequence that had been acked by then, or reports
@@ -1800,6 +1801,16 @@ doesn't count, and neither does a message the consumer never received, which the
 poll-skip anomalies already cover. Like recovery, lag never affects the verdict. The
 `deaf-after-fault` fixture shows why it exists: in the same history recovery reads 0s and lag reads
 13.801s, because the only message acked before the fault ended had already arrived.
+
+**Wait.** Recovery and lag are about the consumer. For each producer in a run with faults, the
+checker reports the longest any publish waited for its ack, wherever the faults fell. That is what a
+user of the producer feels: a client that waits for every in-sync copy keeps its promises while both
+followers are frozen, but for 25 seconds no message gets through. A publish that was never acked has
+no wait, so it doesn't count, and the verdict line reports it as unknown instead. In the same
+fixture one publish ended as `info` after 5 seconds, and the wait reads 1.195s, the longest that
+ended in an ack. Like the other two, it never affects the verdict. Relay runs go without it, because
+their producer is driftlab's own and not the client under test. Until 2026-12-27 a separate script
+measured it, and on all 20 of kafka-clients' runs the checker gives the same numbers.
 
 Each anomaly carries the history indexes of the ops involved, so the output points at evidence
 instead of just summarising it. Attaching the `client-error` and nemesis events that fall inside an
@@ -1847,10 +1858,10 @@ nats.go v1.53.1 and v1.54.0 together. That one rule decides the layout.
 ## Command line
 
 `driftlab check <history.jsonl>` prints the verdict, the invalid reasons, the anomalies and, in a
-run with faults, each consumer's recovery and lag, one per line. The exit code is the verdict for
-scripts: 0 clean, 1 failed, 2 invalid, and 3 when the command couldn't run (bad usage, or a file it
-can't open or parse). An invalid run exits non-zero on purpose, so a script can never mistake a
-broken experiment for a pass.
+run with faults, each producer's wait and each consumer's recovery and lag, one per line. The exit
+code is the verdict for scripts: 0 clean, 1 failed, 2 invalid, and 3 when the command couldn't run
+(bad usage, or a file it can't open or parse). An invalid run exits non-zero on purpose, so a script
+can never mistake a broken experiment for a pass.
 
 `driftlab-run [flags] -- <driver command>` runs one Kafka scenario through a driver and writes its
 history to stdout, the way a driver does, for `driftlab check` to judge (see Driver split). `-h`

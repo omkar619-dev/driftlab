@@ -59,7 +59,7 @@ echo "$client with $settings, RUNS=$runs: ${scenarios[*]}"
 total=0
 clean=0
 failed=0
-printf '%-4s %-20s %-10s %-12s %-10s %-10s %-10s %s\n' run scenario got unknown take recovery lag anomalies
+printf '%-4s %-20s %-10s %-12s %-10s %-10s %-10s %-10s %s\n' run scenario got unknown take wait recovery lag anomalies
 for run in $(seq "$runs"); do
 	for scenario in "${scenarios[@]}"; do
 		total=$((total + 1))
@@ -84,9 +84,14 @@ for run in $(seq "$runs"); do
 		# check: seconds here mean its send call stopped the writer.
 		take=$(sed -n 's/^pipe check: .* and \(.*\) at the slowest.*/\1/p' "$out/$name.log")
 
-		# Keep the middle of "recovery consumer: caught up 13.006s after the
-		# faults ended", and the duration from "lag consumer: the longest wait
-		# from an ack to its delivery was 13.801s (value 3)".
+		# Keep the duration from "wait producer: the longest wait from a publish
+		# to its ack was 15.453s (value 548)" and from "lag consumer: the
+		# longest wait from an ack to its delivery was 13.801s (value 3)", and
+		# the middle of "recovery consumer: caught up 13.006s after the faults
+		# ended".
+		line=$(grep -m1 '^wait' "$out/$name.txt" 2>/dev/null)
+		waited=${line#*was }
+		waited=${waited%% *}
 		line=$(grep -m1 '^recovery' "$out/$name.txt" 2>/dev/null)
 		recovery=${line#*: }
 		recovery=${recovery% after the faults ended}
@@ -98,9 +103,9 @@ for run in $(seq "$runs"); do
 
 		# The anomaly kinds the checker reported, each with how many there
 		# were, such as "inconsistent-offsets:2 lost-write:2".
-		kinds=$(grep -v -E '^(verdict|invalid|recovery|lag)' "$out/$name.txt" 2>/dev/null | cut -d' ' -f1 | sort | uniq -c | awk '{printf "%s:%s ", $2, $1}')
+		kinds=$(grep -v -E '^(verdict|invalid|wait|recovery|lag)' "$out/$name.txt" 2>/dev/null | cut -d' ' -f1 | sort | uniq -c | awk '{printf "%s:%s ", $2, $1}')
 
-		printf '%-4s %-20s %-10s %-12s %-10s %-10s %-10s %s\n' "$run" "$scenario" "$got" "${unknown:--}" "${take:--}" "${recovery:--}" "${lag:--}" "${kinds:--}"
+		printf '%-4s %-20s %-10s %-12s %-10s %-10s %-10s %-10s %s\n' "$run" "$scenario" "$got" "${unknown:--}" "${take:--}" "${waited:--}" "${recovery:--}" "${lag:--}" "${kinds:--}"
 	done
 done
 

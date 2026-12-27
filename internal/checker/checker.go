@@ -61,6 +61,18 @@ type Recovery struct {
 	After   time.Duration
 }
 
+// Wait is the longest one producer waited for an ack: the time from the
+// publish to its ack. It measures what a user of the producer feels, how
+// long the client took to get a message stored, wherever the faults fell. A
+// publish that was never acked has no wait, so it doesn't count: the verdict
+// line reports it as unknown. Like Recovery, it is a measurement and never
+// affects the verdict.
+type Wait struct {
+	Process string
+	Value   uint64
+	Took    time.Duration
+}
+
 // Lag is the longest one consumer made an acked message wait: the time from
 // the publish's ack to the consumer's first delivery of that message. It
 // measures what a user of the consumer feels, how stale its view of the
@@ -75,19 +87,23 @@ type Lag struct {
 }
 
 // Result is everything the checker concluded about one history. Reasons
-// says why a run is invalid; Unknown counts publishes that ended as info.
+// says why a run is invalid. Unknown counts the publishes nobody can say
+// were stored or not: those that ended as info, and those that never got an
+// outcome at all, because the client lost track of them.
 type Result struct {
 	Verdict    Verdict
 	Anomalies  []Anomaly
 	Reasons    []string
 	Publishes  int
 	Unknown    int
+	Waits      []Wait
 	Recoveries []Recovery
 	Lags       []Lag
 }
 
 // Lines renders r the way the command line prints it: the verdict, then
-// why the run is invalid, then each anomaly, then each recovery and lag.
+// why the run is invalid, then each anomaly, then each wait, recovery and
+// lag.
 func (r Result) Lines() []string {
 	out := []string{fmt.Sprintf("verdict %s, %d of %d publishes unknown", r.Verdict, r.Unknown, r.Publishes)}
 	for _, reason := range r.Reasons {
@@ -95,6 +111,9 @@ func (r Result) Lines() []string {
 	}
 	for _, a := range r.Anomalies {
 		out = append(out, fmt.Sprintf("%s %s ops=%v: %s", a.Kind, a.Process, a.Ops, a.Msg))
+	}
+	for _, w := range r.Waits {
+		out = append(out, fmt.Sprintf("wait %s: the longest wait from a publish to its ack was %s (value %d)", w.Process, w.Took.Round(time.Millisecond), w.Value))
 	}
 	for _, rc := range r.Recoveries {
 		if rc.Caught {
@@ -139,13 +158,16 @@ func Check(h *history.History) Result {
 	r.Anomalies = append(r.Anomalies, checkPhantoms(h.Ops)...)
 	r.Anomalies = append(r.Anomalies, checkBeforeStart(h.Ops, h.Meta.StartSeq)...)
 	r.Reasons = append(checkFinalRead(h.Ops, final, n, relay), checkFaults(h)...)
-	// Both measurements match acks to deliveries by position, so relay runs
-	// go without them until they record deliveries that can be matched by
-	// value.
+	// A relay run's producer is driftlab's own, not the client under test, so
+	// its wait would say nothing. The other two measurements match acks to
+	// deliveries by position, so relay runs go without them until they record
+	// deliveries that can be matched by value.
 	if !relay {
+		r.Waits = measureWait(h.Ops)
 		r.Recoveries = measureRecovery(h.Ops, n, h.Meta.StartSeq)
 		r.Lags = measureLag(h.Ops, h.Meta.StartSeq)
 	}
+	unknown := map[uint64]bool{} // values sent, and not known to be stored or not
 	for _, op := range h.Ops {
 		if op.F != history.Publish {
 			continue
@@ -153,10 +175,12 @@ func Check(h *history.History) Result {
 		switch op.Type {
 		case history.Invoke:
 			r.Publishes++
-		case history.Info:
-			r.Unknown++
+			unknown[op.Value] = true
+		case history.OK, history.Fail:
+			delete(unknown, op.Value)
 		}
 	}
+	r.Unknown = len(unknown)
 	switch {
 	case len(r.Reasons) > 0:
 		r.Verdict = Invalid
@@ -765,14 +789,47 @@ func measureRecovery(ops []history.Op, n numbering, startSeq uint64) []Recovery 
 	return out
 }
 
+// faulted says whether a fault happened in the run.
+func faulted(ops []history.Op) bool {
+	return slices.ContainsFunc(ops, func(op history.Op) bool {
+		return op.Process == history.Nemesis && op.Type == history.OK
+	})
+}
+
+// measureWait finds, for each producer, the publish whose ack took longest.
+// Like measureRecovery, it only reports on runs where a fault happened.
+func measureWait(ops []history.Op) []Wait {
+	if !faulted(ops) {
+		return nil
+	}
+	var out []Wait
+	sent := map[uint64]time.Duration{} // value -> when it was published
+	for _, op := range ops {
+		if op.F != history.Publish {
+			continue
+		}
+		at, known := sent[op.Value]
+		switch {
+		case op.Type == history.Invoke:
+			sent[op.Value] = op.Time
+		case op.Type == history.OK && known:
+			took := op.Time - at
+			i := slices.IndexFunc(out, func(w Wait) bool { return w.Process == op.Process })
+			if i < 0 {
+				out = append(out, Wait{Process: op.Process, Value: op.Value, Took: took})
+			} else if took > out[i].Took {
+				out[i].Value, out[i].Took = op.Value, took
+			}
+		}
+	}
+	return out
+}
+
 // measureLag finds, for each consumer, the acked message that waited longest
 // between its ack and the consumer's first delivery of it. Like
 // measureRecovery, it only reports on runs where a fault happened.
 func measureLag(ops []history.Op, startSeq uint64) []Lag {
-	faulted := slices.ContainsFunc(ops, func(op history.Op) bool {
-		return op.Process == history.Nemesis && op.Type == history.OK
-	})
-	if !faulted {
+	if !faulted(ops) {
 		return nil
 	}
 	acked := map[history.Pos]time.Duration{} // position -> when its ack arrived

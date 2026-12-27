@@ -49,19 +49,25 @@ func TestCheckFixtures(t *testing.T) {
 		}},
 		{"fault-with-evidence.jsonl", []string{
 			"verdict clean, 1 of 4 publishes unknown",
+			"wait producer: the longest wait from a publish to its ack was 0s (value 1)",
 			"recovery consumer: caught up 0s after the faults ended",
 			"lag consumer: the longest wait from an ack to its delivery was 0s (value 1)",
 		}},
 		{"fault-then-skip.jsonl", []string{
 			"verdict failed, 0 of 3 publishes unknown",
 			"poll-skip consumer ops=[6 9]: expected stream_seq 2, got 3: 1 skipped, 0 delivered late, 1 never delivered",
+			"wait producer: the longest wait from a publish to its ack was 0s (value 1)",
 			"recovery consumer: never caught up after the faults ended",
 			"lag consumer: the longest wait from an ack to its delivery was 0s (value 1)",
 		}},
 		{"deaf-after-fault.jsonl", []string{
 			"verdict clean, 1 of 4 publishes unknown",
+			"wait producer: the longest wait from a publish to its ack was 1.195s (value 3)",
 			"recovery consumer: caught up 0s after the faults ended",
 			"lag consumer: the longest wait from an ack to its delivery was 13.801s (value 3)",
+		}},
+		{"no-outcome.jsonl", []string{
+			"verdict clean, 1 of 3 publishes unknown",
 		}},
 		{"lost-write.jsonl", []string{
 			"verdict failed, 0 of 3 publishes unknown",
@@ -76,6 +82,7 @@ func TestCheckFixtures(t *testing.T) {
 		}},
 		{"start-new-fault.jsonl", []string{
 			"verdict clean, 0 of 5 publishes unknown",
+			"wait producer: the longest wait from a publish to its ack was 100ms (value 1)",
 			"lag consumer: the longest wait from an ack to its delivery was 700ms (value 5)",
 		}},
 		{"sub-death.jsonl", []string{
@@ -90,10 +97,12 @@ func TestCheckFixtures(t *testing.T) {
 		{"start-new-deaf.jsonl", []string{
 			"verdict failed, 0 of 5 publishes unknown",
 			"stall consumer ops=[12 17]: had received nothing when the final read began; the stream ends at stream_seq 5",
+			"wait producer: the longest wait from a publish to its ack was 0s (value 1)",
 		}},
 		{"start-new-half-deaf.jsonl", []string{
 			"verdict failed, 0 of 5 publishes unknown",
 			"stall consumer ops=[13 18]: had reached stream_seq 4 of 5 when the final read began",
+			"wait producer: the longest wait from a publish to its ack was 0s (value 1)",
 			"lag consumer: the longest wait from an ack to its delivery was 200ms (value 4)",
 		}},
 		{"before-start.jsonl", []string{
@@ -103,6 +112,7 @@ func TestCheckFixtures(t *testing.T) {
 		{"before-start-fault.jsonl", []string{
 			"verdict failed, 0 of 5 publishes unknown",
 			"before-start consumer ops=[12 13 14]: delivered stream_seq 1 to 3 after asking to start at stream_seq 4",
+			"wait producer: the longest wait from a publish to its ack was 0s (value 1)",
 			"lag consumer: the longest wait from an ack to its delivery was 700ms (value 5)",
 		}},
 		{"phantom.jsonl", []string{
@@ -135,6 +145,7 @@ func TestCheckFixtures(t *testing.T) {
 		}},
 		{"kafka-recovery.jsonl", []string{
 			"verdict clean, 0 of 3 publishes unknown",
+			"wait producer: the longest wait from a publish to its ack was 100ms (value 3)",
 			"recovery consumer: caught up 2.5s after the faults ended",
 			"lag consumer: the longest wait from an ack to its delivery was 11.497s (value 2)",
 		}},

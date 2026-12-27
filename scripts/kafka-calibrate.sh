@@ -61,7 +61,7 @@ for version in "${versions[@]}"; do
 
 			# The anomaly kinds the checker reported, in order, such as
 			# "phantom lost-write inconsistent-offsets".
-			kinds=$(grep -v -E '^(verdict|invalid|recovery|lag)' "$out/$name.txt" 2>/dev/null | cut -d' ' -f1 | tr '\n' ' ')
+			kinds=$(grep -v -E '^(verdict|invalid|wait|recovery|lag)' "$out/$name.txt" 2>/dev/null | cut -d' ' -f1 | tr '\n' ' ')
 
 			want=$(expected "$version" "$scenario")
 			note=""

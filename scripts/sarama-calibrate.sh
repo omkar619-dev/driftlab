@@ -110,7 +110,7 @@ for run in $(seq "$runs"); do
 
 			# The anomaly kinds the checker reported, each with how many there
 			# were, such as "inconsistent-offsets:2 lost-write:2".
-			kinds=$(grep -v -E '^(verdict|invalid|recovery|lag)' "$out/$name.txt" 2>/dev/null | cut -d' ' -f1 | sort | uniq -c | awk '{printf "%s:%s ", $2, $1}')
+			kinds=$(grep -v -E '^(verdict|invalid|wait|recovery|lag)' "$out/$name.txt" 2>/dev/null | cut -d' ' -f1 | sort | uniq -c | awk '{printf "%s:%s ", $2, $1}')
 
 			want=$(expected "$build" "$scenario")
 			note=""
