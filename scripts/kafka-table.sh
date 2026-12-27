@@ -59,7 +59,7 @@ echo "$client with $settings, RUNS=$runs: ${scenarios[*]}"
 total=0
 clean=0
 failed=0
-printf '%-4s %-20s %-10s %-12s %-10s %-10s %-10s %s\n' run scenario got unknown slowest recovery lag anomalies
+printf '%-4s %-20s %-10s %-12s %-10s %-10s %-10s %s\n' run scenario got unknown take recovery lag anomalies
 for run in $(seq "$runs"); do
 	for scenario in "${scenarios[@]}"; do
 		total=$((total + 1))
@@ -82,7 +82,7 @@ for run in $(seq "$runs"); do
 
 		# The longest the client took to take a value, from the runner's pipe
 		# check: seconds here mean its send call stopped the writer.
-		slowest=$(sed -n 's/^pipe check: .* and \(.*\) at the slowest.*/\1/p' "$out/$name.log")
+		take=$(sed -n 's/^pipe check: .* and \(.*\) at the slowest.*/\1/p' "$out/$name.log")
 
 		# Keep the middle of "recovery consumer: caught up 13.006s after the
 		# faults ended", and the duration from "lag consumer: the longest wait
@@ -100,7 +100,7 @@ for run in $(seq "$runs"); do
 		# were, such as "inconsistent-offsets:2 lost-write:2".
 		kinds=$(grep -v -E '^(verdict|invalid|recovery|lag)' "$out/$name.txt" 2>/dev/null | cut -d' ' -f1 | sort | uniq -c | awk '{printf "%s:%s ", $2, $1}')
 
-		printf '%-4s %-20s %-10s %-12s %-10s %-10s %-10s %s\n' "$run" "$scenario" "$got" "${unknown:--}" "${slowest:--}" "${recovery:--}" "${lag:--}" "${kinds:--}"
+		printf '%-4s %-20s %-10s %-12s %-10s %-10s %-10s %s\n' "$run" "$scenario" "$got" "${unknown:--}" "${take:--}" "${recovery:--}" "${lag:--}" "${kinds:--}"
 	done
 done
 
