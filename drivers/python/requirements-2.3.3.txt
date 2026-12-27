@@ -1,0 +1,2 @@
+# What the image driftlab-python:2.3.3 installs (Dockerfile). The checksum is the wheel's.
+kafka-python==2.3.3 --hash=sha256:9ab1c473f0bc72c8db82ec77137f30691de42e68807a1933c3200b8771235ce1
