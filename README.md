@@ -269,6 +269,21 @@ The full matrix:
 scripts/matrix.sh
 ```
 
+Kafka clients in other languages run through the runner, `driftlab-run`. The driver only writes and
+reads; the runner creates the topic, injects the fault, reads the topic back and writes the
+history. This takes Kafka's own Java client, in a container, through a leader crash, on the three
+brokers of `deploy/kafka.yaml`:
+
+```bash
+docker compose -f deploy/kafka.yaml up -d
+go build -C runner -o ../bin/driftlab-run .
+docker build -t driftlab-java:4.4.0 drivers/java
+./bin/driftlab-run -scenario leader-kill-live -- docker run --rm -i --network host driftlab-java:4.4.0 > java.jsonl
+./bin/driftlab check java.jsonl
+```
+
+`./bin/driftlab-run -h` lists the scenarios.
+
 The standalone reproducer for 2180 needs only a nats-server with JetStream:
 
 ```bash

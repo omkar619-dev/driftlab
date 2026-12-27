@@ -1,7 +1,7 @@
 # The checks the pull request template asks for, run by GitHub on every pull
 # request and every push to main: gofmt over the tree, then go vet and
 # go test -race in each Go module and against each pinned .mod file, the Java
-# driver's build and tests, and the scripts' syntax. The Kafka runs, the
+# driver's build, tests and image, and the scripts' syntax. The Kafka runs, the
 # calibrations and the proof, are not here: they need three real brokers,
 # faults made with docker and nftables, and a quiet machine, so they run on the
 # New PC (DESIGN.md, Proof).
@@ -133,3 +133,11 @@ jobs:
       - name: mvn verify
         # Every javac warning is an error here (pom.xml).
         run: mvn -B -ntp verify
+      - name: docker build, and the image's first answer
+        # The image is how the driver runs, and what pins its Java. ready names
+        # the kafka-clients it loaded, which must be the version in the tag.
+        run: |
+          set -o pipefail
+          docker build -t driftlab-java:4.4.0 .
+          echo '{"cmd":"setup","protocol":1,"brokers":["127.0.0.1:29092"],"topic":"t","partitions":1,"settings":"defaults","options":{}}' |
+            docker run --rm -i driftlab-java:4.4.0 | grep -F '"client":"org.apache.kafka:kafka-clients@4.4.0"'

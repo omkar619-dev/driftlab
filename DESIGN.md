@@ -1,15 +1,16 @@
 # driftlab: design
 
-> Status: last updated 2026-11-08. v0 is done: the checker, and one system (NATS JetStream, Go
+> Status: last updated 2026-12-27. v0 is done: the checker, and one system (NATS JetStream, Go
 > client) under stall, network and server faults. The calibration matrix reproduces, and weekend 3
 > produced two upstream reports (see Weekend 3 results). v1, the Go Kafka clients, is done: every
 > client calibrated or checked, all four fault tables run, with a leader crash during steady
 > writing added to each (see sarama, kafka-go, confluent-kafka-go and franz-go results), and the
 > table across the four published in README.md. The first ledger, Blnk, has been probed: a
 > transaction it answered `QUEUED` can be lost when its API server stops, and two smaller bugs
-> came up on the way. Blnk has since fixed all three (see Blnk results). Next is the driver split,
-> which moves the faults and the final read out of the Go drivers into one runner, so that Kafka's
-> Java and Python clients can run the same faults (see Driver split).
+> came up on the way. Blnk has since fixed all three (see Blnk results). The driver split is under
+> way: it moves the faults and the final read out of the Go drivers into one runner, so that Kafka's
+> Java and Python clients can run the same faults. The runner has passed its proof, and the Java
+> driver is written (see Driver split).
 
 ## What driftlab is
 
@@ -1284,9 +1285,9 @@ applied twice and 0.15.7 doesn't.
 
 ## Driver split: one runner, drivers in any language
 
-Decided on 2026-11-08, before any of its code was written. The runner and the thin sarama driver
-are now written, and Repo layout lists them; until step 6, the other Kafka drivers still do both
-jobs.
+Decided on 2026-11-08, before any of its code was written. The runner, the thin sarama driver and
+the Java driver are now written, and Repo layout lists them; until step 6, the other Kafka drivers
+still do both jobs.
 
 **Why.** Each Kafka driver is one Go program doing two jobs. The first is the client under test:
 writing through its producer and reading through its consumer. The second is everything else:
@@ -1346,7 +1347,7 @@ runner's lines marked `cmd` and the driver's `event`:
 
 ```jsonl
 {"cmd":"setup","protocol":1,"brokers":["127.0.0.1:29092","127.0.0.1:39092","127.0.0.1:49092"],"topic":"driftlab-follower-cut-1762600000000","partitions":1,"settings":"defaults","options":{}}
-{"event":"ready","driver":"java","client":"org.apache.kafka:kafka-clients@4.4.0","settings":{"acks":"all","enable.idempotence":"true"}}
+{"event":"ready","driver":"java","client":"org.apache.kafka:kafka-clients@4.4.0","settings":{"acks":"-1","delivery.timeout.ms":"120000","enable.idempotence":"true","max.in.flight.requests.per.connection":"5","retries":"2147483647"}}
 {"cmd":"subscribe"}
 {"event":"subscribed"}
 {"cmd":"publish","value":1,"partition":0}
@@ -1564,6 +1565,32 @@ a leader crash in `leader-kill-live` must lose acknowledged messages. Neither cl
 that a failed record wasn't written, so both report errors as `info`. The cluster stays on Kafka
 4.3.1, so the new rows compare with the old ones; Kafka 4.4.0 is out, and moving to it is a step of
 its own.
+
+**The Java driver.** The protocol leaves some choices to the driver. kafka-clients' docs and source,
+at 4.4.0, settled these:
+
+- **The image is `driftlab-java:4.4.0`**, built with `docker build -t driftlab-java:4.4.0
+  drivers/java`. Maven compiles the driver and runs its tests on the Java the image runs, 25.0.5.1,
+  so a driver that fails its tests never becomes an image. CI builds the image too, and checks that
+  the client `ready` names is the one in the tag.
+- **`defaults` changes nothing.** `acks-one` asks for the leader's acknowledgement alone, and turns
+  idempotence off itself, because kafka-clients would do that with no more than a line in its log.
+  `ready` shows five settings as kafka-clients' own `ProducerConfig` holds them, so `acks=all` reads
+  `-1`, which means the same in Kafka's docs.
+- **It takes no options.** kafka-clients has one request timeout, which is both how long the broker
+  may wait for the in-sync copies and how long the client waits for the broker, so it can't set
+  `produce_timeout` alone; and it limits a batch in bytes, not in messages.
+- **Only the broker's timeout gets `code` 7.** kafka-clients uses one exception, `TimeoutException`,
+  for the broker's REQUEST_TIMED_OUT and for its own timeouts, and the runner takes a 7 as evidence
+  that the broker timed out.
+- **The reader is kafka-clients' consumer as it ships**, given every partition from its oldest
+  offset, with no group. `auto.offset.reset` stays at its default, `latest`. It matters only when
+  the log no longer holds the reader's position, as after losing its last records: kafka-clients
+  then moves the position by itself, and the checker reports what that skips or delivers again.
+- **`reader-stopped` waits for the reading thread.** kafka-clients lets one thread at a time use its
+  consumer, so the driver wakes the thread that polls, and answers once that thread has reported
+  everything it received. An answer that came sooner could cost the last deliveries, and the checker
+  would call the driver's loss a stall of the client's.
 
 **Steps.**
 
@@ -1798,6 +1825,9 @@ driftlab/
 │   │   ├── v1.22.2.mod
 │   │   ├── faults/
 │   │   └── repro1505/
+│   ├── java/
+│   │   ├── Dockerfile
+│   │   └── pom.xml
 │   ├── kafkago/
 │   │   └── go.mod
 │   ├── relay/
@@ -1834,7 +1864,7 @@ driftlab/
 | Path | What it is |
 |---|---|
 | `.github/pull_request_template.md` | the sections every pull request fills in |
-| `.github/workflows/ci.yml` | the checks GitHub runs on every pull request and every push to main: gofmt over the tree, `go vet` and `go test -race` in each module and against each pinned `.mod` file, the Java driver's build and tests, and the scripts' syntax; the Kafka runs stay on the New PC |
+| `.github/workflows/ci.yml` | the checks GitHub runs on every pull request and every push to main: gofmt over the tree, `go vet` and `go test -race` in each module and against each pinned `.mod` file, the Java driver's build, its tests and its image, and the scripts' syntax; the Kafka runs stay on the New PC |
 | `go.mod` | the root module: the checker and the CLI, with no client libraries |
 | `cmd/driftlab/` | the CLI: `driftlab check <history.jsonl>` |
 | `internal/history/` | the Op type and the JSONL reader |
@@ -1854,6 +1884,9 @@ driftlab/
 | `drivers/franzgo/v1.22.2.mod` | pins franz-go v1.22.2 (the latest release) for the fault table, used via `-modfile` |
 | `drivers/franzgo/repro1505/` | a standalone reproducer for franz-go issue 1505, which needs no broker at all |
 | `drivers/franzgo/faults/` | a second command in the franz-go module that runs the fault table's rows with franz-go's default settings, writing asynchronously like the other Kafka drivers |
+| `drivers/java/` | the Java driver, a Maven project: kafka-clients' producer and consumer and nothing more, which the runner drives over its stdin and stdout, in a container |
+| `drivers/java/pom.xml` | pins kafka-clients 4.4.0, the driver's other libraries and the Maven plugins |
+| `drivers/java/Dockerfile` | builds the image the Java driver runs from, `driftlab-java:4.4.0`, and runs the driver's tests on the way; pins both base images by digest |
 | `drivers/kafkago/` | a separate module that writes through kafka-go's Writer and, with a helper, reads through its Reader, with franz-go v1.20.7 as the witness |
 | `drivers/kafkago/go.mod` | pins kafka-go v0.4.51 and franz-go v1.20.7 |
 | `drivers/relay/` | a separate module that tests a program copying messages between two Kafka clusters: it starts the program with a given command and keeps it running as a supervisor would, writes into the source, can freeze or cut the copy's followers and crash the program meanwhile, and reads the copy back |
@@ -1926,7 +1959,9 @@ driftlab/
   split, then Kafka's Java and Python clients through the same five faults. It comes before v2's
   ledger checks, whose Blnk driver can then follow the same split. Exit: Java and Python rows in
   README.md's table, and every Kafka row there produced through the runner. The runner was written
-  by 2026-11-10 and the thin sarama driver by 2026-11-12; the proof, on the New PC, comes next.
+  by 2026-11-10 and the thin sarama driver by 2026-11-12. They passed the proof, on the New PC, on
+  2026-11-22, and again on 2026-12-27, after two fixes to the runner (see Proof results). The Java
+  driver was written by 2026-12-27; its runs come next.
 
 ## Beyond v0 (one line each, so v0 stays small)
 
