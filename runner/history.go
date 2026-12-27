@@ -27,13 +27,14 @@ type meta struct {
 	Driftlab string   `json:"driftlab"`
 }
 
-// params describes how the run was set up. Settings names the set of producer
-// settings the runner asked for, and SettingsInForce gives the value of each
-// setting a scenario can change, as the driver's ready reports it. Options
-// are the scenario's own changes to those settings. Hold, how long the fault
-// lasts, and Live, that it starts while values are going out, are set only
-// in a run with a fault. Witness is the franz-go the runner reads the topic
-// back with.
+// params describes how the run was set up. Interval is the time from one
+// value to the next that the run was to keep. Settings names the set of
+// producer settings the runner asked for, and SettingsInForce gives the value
+// of each setting a scenario can change, as the driver's ready reports it.
+// Options are the scenario's own changes to those settings. Hold, how long
+// the fault lasts, and Live, that it starts while values are going out, are
+// set only in a run with a fault. Witness is the franz-go the runner reads
+// the topic back with.
 type params struct {
 	N               uint64            `json:"n"`
 	Partitions      int               `json:"partitions"`

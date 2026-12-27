@@ -1371,11 +1371,23 @@ runner's lines marked `cmd` and the driver's `event`:
    exit.
 7. It reads the topic back with the witness.
 
-**Pace.** The runner sends a `publish`, waits for its `taken`, pauses for the scenario's interval,
-10 ms unless it sets one, and sends the next. The pause starts where it does now, when the send
-call returns, so a client that stops taking values, as franz-go's `Produce` does while its buffer
-is full, still shows as a gap between values. Value v goes to partition (v - 1) mod the partition
-count, as before.
+**Pace.** The runner sends one value every interval, 10 ms unless the scenario sets one. Each value
+is due an interval after the one before it was due, not after it was taken, so neither the pipe nor
+a wait that ends late adds up over a run, and every driver writes at the same pace. The runner still
+waits for each value's `taken`, so a client that stops taking values, as franz-go's `Produce` does
+while its buffer is full, shows as a gap between values. A value that is overdue once the client
+takes values again goes out at once, and the next is due an interval after that: what the gap held
+back isn't made up, so a client never gets a burst from the runner. The drivers that still do both
+jobs pause for the interval after each send call returns, so they write a little slower than the
+interval says. Value v goes to partition (v - 1) mod the partition count, as before.
+
+On Linux the runner waits with the kernel's `nanosleep`, because Go's own `time.Sleep` can run well
+past a wait of a millisecond. On 2026-12-26 a small copy of the runner's loop (the program is in
+https://github.com/omkar619-dev/driftlab/pull/4) sent 5,000 values at a 1 ms interval in each of
+four ways, on the New PC with no Kafka running. Sleeping 1 ms after each value gave one every 1.106
+ms at the median, and `time.Sleep` to the schedule one every 1.087 ms. `nanosleep` gave one every
+1.000 ms, and 1.006 ms at the 90th percentile, for 6% of a CPU core. A busy loop held the pace as
+well, but took a whole core, on a machine that also runs the brokers.
 
 **Mapping to the history.** The runner numbers and times every line as it records it, on its one
 clock, as the field rules in History format already planned for runs with several processes. It
@@ -1425,11 +1437,12 @@ to be the client's own, and a finding. Every deadline is 10 minutes, longer than
 delivery timeout (librdkafka's is 5 minutes), so a client that is still retrying is never taken for
 a hung driver.
 
-**The pipe check.** The runner times each `publish` to `taken` round trip, and prints the median
-and the slowest at the end of its stderr. The pause between values starts after that round trip, so
-the pipe slows the pace a little: at `leader-kill-live`'s 1 ms interval, a 0.1 ms round trip
-stretches the run by a tenth. Once, the thin sarama driver runs both directly and inside a
-container, to measure what Docker adds.
+**The pace check and the pipe check.** At the end of its stderr the runner prints two measurements
+of the run. The pace check is the time from one `publish` to the next, at the median and at the 90th
+percentile, beside the interval, so a result can name the pace it really had. The pipe check is the
+`publish` to `taken` round trip, at the median and at the slowest. The pipe slows a run only when a
+round trip takes longer than the interval. Once, the thin sarama driver runs both directly and
+inside a container, to measure what Docker adds.
 
 **Every table fault starts live.** drivers/kafkago, drivers/confluent and drivers/franzgo/faults
 start every fault live, on a goroutine of its own, while values keep going out (see the live kill).
@@ -1499,9 +1512,8 @@ runner and the thin driver gave both known results again.
   against the 1 ms interval, and a tenth of the gaps took more than 1.83 ms. Most of that extra time
   isn't the pipe's, and it differs from run to run; the pause running long is the likely cause. The
   pipe shows only in the shortest gaps: a tenth took 1.13 ms or less in the direct runs and 1.30 ms
-  or less in the container's, which differ by about the 0.18 ms Docker adds. Holding every run to
-  its interval, whatever the pipe and the pause cost, is a change of its own, before the Java
-  driver's runs.
+  or less in the container's, which differ by about the 0.18 ms Docker adds. The runner has held
+  every run to its interval since, whatever the pipe and the wait cost (Pace).
 
 **Java and Python.** Each runs in a Docker image, pinned the way a `.mod` file pins a Go driver:
 the base image by digest, the client library by exact version, and that version in the image's tag.
