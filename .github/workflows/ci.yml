@@ -1,9 +1,10 @@
 # The checks the pull request template asks for, run by GitHub on every pull
 # request and every push to main: gofmt over the tree, then go vet and
-# go test -race in each Go module and against each pinned .mod file, and the
-# scripts' syntax. The Kafka runs, the calibrations and the proof, are not
-# here: they need three real brokers, faults made with docker and nftables,
-# and a quiet machine, so they run on the New PC (DESIGN.md, Proof).
+# go test -race in each Go module and against each pinned .mod file, the Java
+# driver's build, tests and image, and the scripts' syntax. The Kafka runs, the
+# calibrations and the proof, are not here: they need three real brokers,
+# faults made with docker and nftables, and a quiet machine, so they run on the
+# New PC (DESIGN.md, Proof).
 name: CI
 
 on:
@@ -109,3 +110,34 @@ jobs:
         run: |
           pkgs=$(go list -modfile=${{ matrix.mod }}.mod ./... | grep -v '/repro3843$')
           go test -race -count=1 -modfile=${{ matrix.mod }}.mod $pkgs
+
+  java:
+    name: java drivers/java
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: drivers/java
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          # Kafka tests its Java client on 17 and 25. pom.xml compiles for 17,
+          # so 25 also shows that the driver runs on a newer Java.
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+          cache-dependency-path: drivers/java/pom.xml
+      - name: mvn verify
+        # Every javac warning is an error here (pom.xml).
+        run: mvn -B -ntp verify
+      - name: docker build, and the image's first answer
+        # The image is how the driver runs, and what pins its Java. ready names
+        # the kafka-clients it loaded, which must be the version in the tag.
+        run: |
+          set -o pipefail
+          docker build -t driftlab-java:4.4.0 .
+          echo '{"cmd":"setup","protocol":1,"brokers":["127.0.0.1:29092"],"topic":"t","partitions":1,"settings":"defaults","options":{}}' |
+            docker run --rm -i driftlab-java:4.4.0 | grep -F '"client":"org.apache.kafka:kafka-clients@4.4.0"'
