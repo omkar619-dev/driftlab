@@ -193,7 +193,8 @@ class WriterTest {
             }
         };
         Driver d = new Driver(new Events(stdout), Driver.client(),
-                config -> new LateProducer(LateProducer::completeNext));
+                config -> new LateProducer(LateProducer::completeNext),
+                config -> new ReaderTest.Batches());
         byte[] stdin = String.join("\n", SETUP, publish(1, 0), CLOSE)
                 .getBytes(StandardCharsets.UTF_8);
         IOException e = assertThrows(IOException.class,

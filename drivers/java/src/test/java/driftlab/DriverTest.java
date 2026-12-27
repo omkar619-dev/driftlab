@@ -14,21 +14,25 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
 import java.util.stream.Stream;
+import org.apache.kafka.clients.consumer.Consumer;
 import org.apache.kafka.clients.producer.MockProducer;
 import org.apache.kafka.clients.producer.Producer;
 import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.config.ConfigException;
 import org.apache.kafka.common.serialization.StringSerializer;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
 /**
- * The driver's tests. They run against kafka-clients' own MockProducer, so no Kafka is needed. The
- * driver still makes kafka-clients' real ProducerConfig for ready, so the tests also show that
- * kafka-clients accepts both sets of settings the driver makes.
+ * The driver's tests. They run against kafka-clients' own MockProducer and MockConsumer, so no
+ * Kafka is needed. The driver still makes kafka-clients' real ProducerConfig for ready, so the
+ * tests also show that kafka-clients accepts both sets of settings the driver makes. A driver that
+ * never stops fails its test after ten seconds.
  */
+@Timeout(10)
 class DriverTest {
     /** The brokers the runner names: deploy/kafka.yaml's client listeners. */
     static final List<String> BROKERS =
@@ -65,24 +69,35 @@ class DriverTest {
      */
     record Run(List<String> lines, List<Map<String, Object>> producers, DriverException error) {}
 
-    /** Runs the driver on these commands, with a MockProducer for its producer. */
+    /** Makes a MockProducer that acknowledges every record at once. */
+    static Producer<String, String> mockProducer(Map<String, Object> config) {
+        return new MockProducer<>(true, null, new StringSerializer(), new StringSerializer());
+    }
+
+    /** Runs the driver on these commands, with mocks for its producer and its consumer. */
     static Run drive(String... commands) throws IOException {
-        return driveWith(config -> new MockProducer<>(
-                true, null, new StringSerializer(), new StringSerializer()), commands);
+        return driveWith(DriverTest::mockProducer, commands);
+    }
+
+    /** Runs the driver on these commands, with newProducer making its producer. */
+    static Run driveWith(Function<Map<String, Object>, Producer<String, String>> newProducer,
+            String... commands) throws IOException {
+        return driveWith(newProducer, config -> new ReaderTest.Batches(), commands);
     }
 
     /**
-     * Runs the driver on these commands, one per line, with stdin ending after the last, and
-     * newProducer making its producer.
+     * Runs the driver on these commands, one per line, with stdin ending after the last.
+     * newProducer makes its producer, and newConsumer its consumer.
      */
     static Run driveWith(Function<Map<String, Object>, Producer<String, String>> newProducer,
+            Function<Map<String, Object>, Consumer<String, String>> newConsumer,
             String... commands) throws IOException {
         ByteArrayOutputStream stdout = new ByteArrayOutputStream();
         List<Map<String, Object>> producers = new ArrayList<>();
         Driver d = new Driver(new Events(stdout), Driver.client(), config -> {
             producers.add(config);
             return newProducer.apply(config);
-        });
+        }, newConsumer);
         byte[] stdin = String.join("\n", commands).getBytes(StandardCharsets.UTF_8);
         DriverException error = null;
         try {
@@ -162,6 +177,16 @@ class DriverTest {
                 Arguments.of("close-writer twice",
                         List.of(ok, json("{'cmd':'close-writer'}"), json("{'cmd':'close-writer'}")),
                         "command \"close-writer\": came twice", 2),
+                Arguments.of("stop-reader before subscribe",
+                        List.of(ok, json("{'cmd':'stop-reader'}")),
+                        "command \"stop-reader\": came before subscribe", 1),
+                Arguments.of("subscribe twice",
+                        List.of(ok, json("{'cmd':'subscribe'}"), json("{'cmd':'subscribe'}")),
+                        "command \"subscribe\": came twice", 2),
+                Arguments.of("stop-reader twice",
+                        List.of(ok, json("{'cmd':'subscribe'}"), json("{'cmd':'stop-reader'}"),
+                                json("{'cmd':'stop-reader'}")),
+                        "command \"stop-reader\": came twice", 3),
                 Arguments.of("not JSON",
                         List.of("nope"),
                         "reading \"nope\": Unrecognized token 'nope'", 0));

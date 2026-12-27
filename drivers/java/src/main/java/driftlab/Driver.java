@@ -20,6 +20,8 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.TreeMap;
 import java.util.function.Function;
+import org.apache.kafka.clients.consumer.Consumer;
+import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.Producer;
 import org.apache.kafka.clients.producer.ProducerConfig;
@@ -57,19 +59,24 @@ public final class Driver {
     private final String client; // the kafka-clients the driver loaded, for ready
 
     /**
-     * Makes kafka-clients' producer from its settings: KafkaProducer's own constructor, or one that
-     * hands back kafka-clients' MockProducer in the tests.
+     * These make kafka-clients' producer and consumer from their settings: KafkaProducer's and
+     * KafkaConsumer's own constructors, or ones that hand back kafka-clients' MockProducer and
+     * MockConsumer in the tests.
      */
     private final Function<Map<String, Object>, Producer<String, String>> newProducer;
+    private final Function<Map<String, Object>, Consumer<String, String>> newConsumer;
 
-    private boolean ready; // setup is done, and ready written
+    private Command setup; // the setup command, once it has been carried out
     private Writer writer; // kafka-clients' producer, which setup made
+    private Reader reader; // kafka-clients' consumer, which subscribe made
 
     Driver(Events out, String client,
-            Function<Map<String, Object>, Producer<String, String>> newProducer) {
+            Function<Map<String, Object>, Producer<String, String>> newProducer,
+            Function<Map<String, Object>, Consumer<String, String>> newConsumer) {
         this.out = out;
         this.client = client;
         this.newProducer = newProducer;
+        this.newConsumer = newConsumer;
     }
 
     /**
@@ -81,7 +88,7 @@ public final class Driver {
     public static void main(String[] args) {
         OutputStream stdout = new BufferedOutputStream(new FileOutputStream(FileDescriptor.out));
         System.setOut(System.err);
-        Driver d = new Driver(new Events(stdout), client(), KafkaProducer::new);
+        Driver d = new Driver(new Events(stdout), client(), KafkaProducer::new, KafkaConsumer::new);
         try {
             d.serve(System.in);
         } catch (DriverException e) {
@@ -122,19 +129,29 @@ public final class Driver {
         }
     }
 
-    /** Carries out one command. setup comes first, and only once (rule 8). */
+    /**
+     * Carries out one command. setup comes first, and only once (rule 8), and stop-reader needs a
+     * reader that subscribe started.
+     */
     private void run(Command c) throws DriverException, IOException {
         boolean isSetup = c.cmd().equals("setup");
-        if (isSetup && ready) {
+        if (isSetup && setup != null) {
             throw new DriverException("came twice");
         }
-        if (!isSetup && !ready) {
+        if (!isSetup && setup == null) {
             throw new DriverException("came before setup");
         }
         switch (c.cmd()) {
             case "setup" -> setup(c);
+            case "subscribe" -> subscribe();
             case "publish" -> writer.publish(c.value(), c.partition());
             case "close-writer" -> writer.close();
+            case "stop-reader" -> {
+                if (reader == null) {
+                    throw new DriverException("came before subscribe");
+                }
+                reader.stop();
+            }
             default -> throw new DriverException("no such command");
         }
     }
@@ -162,13 +179,29 @@ public final class Driver {
         } catch (KafkaException e) {
             throw new DriverException("starting kafka-clients' producer: " + causes(e), e);
         }
-        ready = true;
+        setup = c;
         ObjectNode line = out.event("ready").put("driver", "java").put("client", client);
         ObjectNode shown = line.putObject("settings");
         for (Map.Entry<String, String> s : settings.entrySet()) {
             shown.put(s.getKey(), s.getValue());
         }
         out.write(line);
+    }
+
+    /**
+     * Makes kafka-clients' consumer, a client of its own beside the producer, and starts the reader
+     * with it, on the topic setup named. The reader answers subscribed.
+     */
+    private void subscribe() throws DriverException, IOException {
+        if (reader != null) {
+            throw new DriverException("came twice");
+        }
+        try {
+            reader = new Reader(newConsumer.apply(Reader.config(setup.brokers())), out);
+            reader.start(setup.topic(), setup.partitions());
+        } catch (KafkaException e) {
+            throw new DriverException("starting kafka-clients' consumer: " + causes(e), e);
+        }
     }
 
     /**
