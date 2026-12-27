@@ -1,7 +1,8 @@
 # The checks the pull request template asks for, run by GitHub on every pull
 # request and every push to main: gofmt over the tree, then go vet and
 # go test -race in each Go module and against each pinned .mod file, the Java
-# driver's build, tests and image, and the scripts' syntax. The Kafka runs, the
+# and Python drivers' tests and images, and the scripts' syntax. The Python
+# driver also talks to one Kafka broker, with no fault. The Kafka runs, the
 # calibrations and the proof, are not here: they need three real brokers,
 # faults made with docker and nftables, and a quiet machine, so they run on the
 # New PC (DESIGN.md, Proof).
@@ -141,3 +142,53 @@ jobs:
           docker build -t driftlab-java:4.4.0 .
           echo '{"cmd":"setup","protocol":1,"brokers":["127.0.0.1:29092"],"topic":"t","partitions":1,"settings":"defaults","options":{}}' |
             docker run --rm -i driftlab-java:4.4.0 | grep -F '"client":"org.apache.kafka:kafka-clients@4.4.0"'
+
+  python:
+    name: python drivers/python, kafka-python ${{ matrix.version }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ['3.0.13', '2.3.3']
+    env:
+      IMAGE: driftlab-python:${{ matrix.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: docker build, which runs the tests
+        run: docker build -t "$IMAGE" --build-arg VERSION=${{ matrix.version }} drivers/python
+      - name: start one Kafka broker
+        timeout-minutes: 3
+        run: |
+          docker run -d --name kafka -p 9092:9092 apache/kafka:4.3.1
+          until docker exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 \
+            --create --if-not-exists --topic t --partitions 1; do sleep 1; done
+      - name: a short conversation through the image
+        # kafka-python asks a broker which Kafka it runs before ready can come,
+        # so this image can't answer on its own, as the Java one can. The pipe
+        # stays open until both values are delivered, as the runner's does.
+        run: |
+          trap 'cat events.jsonl' EXIT # whether it passes or fails
+          mkfifo commands
+          docker run --rm -i --network host "$IMAGE" <commands >events.jsonl &
+          exec 3>commands
+          cat >&3 <<'END'
+          {"cmd":"setup","protocol":1,"brokers":["127.0.0.1:9092"],"topic":"t","partitions":1,"settings":"defaults","options":{}}
+          {"cmd":"subscribe"}
+          {"cmd":"publish","value":1,"partition":0}
+          {"cmd":"publish","value":2,"partition":0}
+          {"cmd":"close-writer"}
+          END
+          for _ in $(seq 60); do
+            [ "$(grep -c '"event":"deliver"' events.jsonl)" = 2 ] && break
+            sleep 1
+          done
+          echo '{"cmd":"stop-reader"}' >&3
+          exec 3>&-
+          wait $! # the driver's exit status
+          head -1 events.jsonl | grep -qF '"client":"kafka-python@${{ matrix.version }}"'
+          tail -1 events.jsonl | grep -qF '"event":"reader-stopped"'
+          jq -r 'select(.event == "ok" or .event == "deliver") | "\(.event) \(.value) at \(.offset)"' events.jsonl |
+            sort | diff <(printf '%s\n' 'deliver 1 at 0' 'deliver 2 at 1' 'ok 1 at 0' 'ok 2 at 1') -

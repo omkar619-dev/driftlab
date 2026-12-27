@@ -11,7 +11,7 @@
 > way: it moves the faults and the final read out of the Go drivers into one runner, so that Kafka's
 > Java and Python clients can run the same faults (see Driver split). The runner has passed its
 > proof, and Kafka's own Java client has come through all five faults clean (see kafka-clients
-> results). Python comes next.
+> results). The Python driver is written, and its runs come next.
 
 ## What driftlab is
 
@@ -1346,8 +1346,8 @@ applied twice and 0.15.7 doesn't.
 ## Driver split: one runner, drivers in any language
 
 Decided on 2026-11-08, before any of its code was written. The runner, the thin sarama driver and
-the Java driver are now written, and Repo layout lists them; until step 6, the other Kafka drivers
-still do both jobs.
+the Java and Python drivers are now written, and Repo layout lists them; until step 6, the other
+Kafka drivers still do both jobs.
 
 **Why.** Each Kafka driver is one Go program doing two jobs. The first is the client under test:
 writing through its producer and reading through its consumer. The second is everything else:
@@ -1617,14 +1617,14 @@ host's network, because the brokers' client listeners are on the host's 127.0.0.
   one row, `defaults`, as franz-go does.
 - `drivers/python` writes through kafka-python 3.0.13, released on 2026-11-06, whose defaults are
   the same. kafka-python's 2.x line still gets releases, 2.3.3 on 2026-10-26, and still defaults to
-  the leader's acknowledgement alone, without idempotence, so its defaults can be a second Python
-  row.
+  the leader's acknowledgement alone, without idempotence, so its defaults get a second Python row.
 
 Before its rows, each gets the settings check kafka-go and confluent-kafka-go had: with `acks-one`,
-a leader crash in `leader-kill-live` must lose acknowledged messages. Neither client's docs promise
-that a failed record wasn't written, so both report errors as `info`. The cluster stays on Kafka
-4.3.1, so the new rows compare with the old ones; Kafka 4.4.0 is out, and moving to it is a step of
-its own.
+a leader crash in `leader-kill-live` must lose acknowledged messages. kafka-python 2.3.3 needs no
+check of its own, because its defaults are the same settings as `acks-one`. Neither client's docs
+promise that a failed record wasn't written, so both report errors as `info`. The cluster stays on
+Kafka 4.3.1, so the new rows compare with the old ones; Kafka 4.4.0 is out, and moving to it is a
+step of its own.
 
 **The Java driver.** The protocol leaves some choices to the driver. kafka-clients' docs and source,
 at 4.4.0, settled these:
@@ -1652,6 +1652,33 @@ at 4.4.0, settled these:
   everything it received. An answer that came sooner could cost the last deliveries, and the checker
   would call the driver's loss a stall of the client's.
 
+**The Python driver.** It makes the Java driver's choices wherever kafka-python allows them.
+kafka-python's docs and source, at 3.0.13 and at 2.3.3, settled these:
+
+- **One driver, two images.** `driftlab-python:3.0.13` and `driftlab-python:2.3.3` run the same
+  `driver.py`, on Python 3.13.18; 3.13 is the newest Python that both releases list. Each release is
+  pinned by version and checksum in a requirements file of its own. The build runs the driver's
+  tests, so a driver that fails them never becomes an image. CI builds both, and has each write two
+  values to a real Kafka broker and read them back.
+- **`ready` needs a live broker.** kafka-python asks a broker which Kafka it runs while it makes the
+  producer. 3.0.13 gives up after 30 seconds and 2.3.3 after 2, and the driver then stops and says
+  so. The runner has already waited for three live brokers by then.
+- **`defaults` changes nothing, in either release.** `acks-one` asks for the leader's
+  acknowledgement alone, and turns idempotence off itself, because 3.0.13 would do that with no more
+  than a warning in its log. `ready` shows five settings as the producer itself holds them, written
+  as text: `acks` reads `-1` for `all`, and `retries` reads `inf`.
+- **It takes no options**, for the same two reasons as the Java driver: one request timeout does
+  both jobs, and batches are limited in bytes.
+- **Only the broker's timeout gets `code` 7.** kafka-python uses one class, `RequestTimedOutError`,
+  for the broker's REQUEST_TIMED_OUT and for its own timeout. Its own comes with a message, and the
+  broker's with none.
+- **The reader is kafka-python's consumer as it ships**, given every partition from its oldest
+  offset, with no group. `auto_offset_reset` stays at its default, `latest`, as in the Java driver.
+- **`stop-reader` can take a fifth of a second.** kafka-python's consumer isn't thread safe, and has
+  no call that wakes a poll. So the reading thread polls for at most 200 ms at a time and looks for
+  `stop-reader` in between. A poll still returns as soon as there is something to read, so the
+  reader is no slower for it.
+
 **Steps.**
 
 1. This section.
@@ -1660,7 +1687,7 @@ at 4.4.0, settled these:
 3. The thin sarama driver and the proof, on the New PC, with the pipe check.
 4. `drivers/java`: the settings check, then the five table faults, three runs each, with
    `scripts/kafka-table.sh`.
-5. `drivers/python`: the same.
+5. `drivers/python`: the same, and then kafka-python 2.3.3's defaults.
 6. drivers/kafkago, drivers/confluent and drivers/franzgo/faults move to the runner, and every
    Kafka row in README.md's table, sarama's included, is run again through it. sarama's three
    freeze and cut rows may change, since they now start live; any other row that changes is a bug
@@ -1902,6 +1929,10 @@ driftlab/
 │   │   └── pom.xml
 │   ├── kafkago/
 │   │   └── go.mod
+│   ├── python/
+│   │   ├── Dockerfile
+│   │   ├── requirements-2.3.3.txt
+│   │   └── requirements-3.0.13.txt
 │   ├── relay/
 │   │   └── go.mod
 │   └── sarama/
@@ -1937,7 +1968,7 @@ driftlab/
 | Path | What it is |
 |---|---|
 | `.github/pull_request_template.md` | the sections every pull request fills in |
-| `.github/workflows/ci.yml` | the checks GitHub runs on every pull request and every push to main: gofmt over the tree, `go vet` and `go test -race` in each module and against each pinned `.mod` file, the Java driver's build, its tests and its image, and the scripts' syntax; the Kafka runs stay on the New PC |
+| `.github/workflows/ci.yml` | the checks GitHub runs on every pull request and every push to main: gofmt over the tree, `go vet` and `go test -race` in each module and against each pinned `.mod` file, the Java driver's build, its tests and its image, the Python driver's tests and its two images, each with a short conversation with one Kafka broker, and the scripts' syntax; the Kafka runs stay on the New PC |
 | `go.mod` | the root module: the checker and the CLI, with no client libraries |
 | `cmd/driftlab/` | the CLI: `driftlab check <history.jsonl>` |
 | `internal/history/` | the Op type and the JSONL reader |
@@ -1962,6 +1993,10 @@ driftlab/
 | `drivers/java/Dockerfile` | builds the image the Java driver runs from, `driftlab-java:4.4.0`, and runs the driver's tests on the way; pins both base images by digest |
 | `drivers/kafkago/` | a separate module that writes through kafka-go's Writer and, with a helper, reads through its Reader, with franz-go v1.20.7 as the witness |
 | `drivers/kafkago/go.mod` | pins kafka-go v0.4.51 and franz-go v1.20.7 |
+| `drivers/python/` | the Python driver, one file and its tests: kafka-python's producer and consumer and nothing more, which the runner drives over its stdin and stdout, in a container |
+| `drivers/python/requirements-3.0.13.txt` | pins kafka-python 3.0.13, the latest release, by version and checksum |
+| `drivers/python/requirements-2.3.3.txt` | pins kafka-python 2.3.3, the latest 2.x release, whose defaults are weaker; used via `--build-arg VERSION=2.3.3` |
+| `drivers/python/Dockerfile` | builds the images the Python driver runs from, `driftlab-python:3.0.13` and `driftlab-python:2.3.3`, and runs the driver's tests on the way; pins Python's image by digest |
 | `drivers/relay/` | a separate module that tests a program copying messages between two Kafka clusters: it starts the program with a given command and keeps it running as a supervisor would, writes into the source, can freeze or cut the copy's followers and crash the program meanwhile, and reads the copy back |
 | `drivers/relay/go.mod` | pins franz-go v1.20.7 for the driver's own reads and writes, whatever the program under test uses |
 | `drivers/sarama/` | a separate module whose command at its root writes through sarama's idempotent producer, or with `-defaults` its default one, and, with a helper, reads through its partition consumer, with franz-go v1.20.7 as the witness; it can cut the partition's followers off from its leader, freeze them, or kill the leader |
@@ -2037,7 +2072,7 @@ driftlab/
   2026-11-22, and again on 2026-12-27, after two fixes to the runner (see Proof results). Kafka's
   Java client followed on 2026-12-27: with the leader's acknowledgement alone a leader crash lost
   acknowledged messages, as Kafka documents, and its defaults came through all five faults clean
-  (see kafka-clients results). Python comes next.
+  (see kafka-clients results). The Python driver was written the same day, and its runs come next.
 
 ## Beyond v0 (one line each, so v0 stays small)
 
