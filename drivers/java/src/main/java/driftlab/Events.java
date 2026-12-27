@@ -15,6 +15,7 @@ final class Events {
     private static final ObjectMapper JSON = JsonMapper.builder().build();
 
     private final OutputStream out; // stdout, or a buffer in the tests
+    private IOException failed; // the first write that failed, if one has
 
     Events(OutputStream out) {
         this.out = out;
@@ -28,10 +29,22 @@ final class Events {
         return JSON.createObjectNode().put("event", name);
     }
 
-    /** Writes one event as one line, and flushes it. */
+    /**
+     * Writes one event as one line, and flushes it. Once a write has failed, every later one fails
+     * with the same error. An outcome is written on kafka-clients' own thread, where nothing can
+     * stop the driver, so this is how its error reaches the next answer, which does.
+     */
     synchronized void write(ObjectNode e) throws IOException {
-        out.write(JSON.writeValueAsBytes(e));
-        out.write('\n');
-        out.flush();
+        if (failed != null) {
+            throw failed;
+        }
+        try {
+            out.write(JSON.writeValueAsBytes(e));
+            out.write('\n');
+            out.flush();
+        } catch (IOException x) {
+            failed = x;
+            throw x;
+        }
     }
 }

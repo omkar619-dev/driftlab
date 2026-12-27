@@ -63,7 +63,7 @@ public final class Driver {
     private final Function<Map<String, Object>, Producer<String, String>> newProducer;
 
     private boolean ready; // setup is done, and ready written
-    private Producer<String, String> producer; // kafka-clients' producer, which setup made
+    private Writer writer; // kafka-clients' producer, which setup made
 
     Driver(Events out, String client,
             Function<Map<String, Object>, Producer<String, String>> newProducer) {
@@ -133,6 +133,8 @@ public final class Driver {
         }
         switch (c.cmd()) {
             case "setup" -> setup(c);
+            case "publish" -> writer.publish(c.value(), c.partition());
+            case "close-writer" -> writer.close();
             default -> throw new DriverException("no such command");
         }
     }
@@ -156,7 +158,7 @@ public final class Driver {
         Map<String, Object> config = producerConfig(c.brokers(), c.settings(), c.options());
         Map<String, String> settings = inForce(config);
         try {
-            producer = newProducer.apply(config);
+            writer = new Writer(newProducer.apply(config), out, c.topic(), c.partitions());
         } catch (KafkaException e) {
             throw new DriverException("starting kafka-clients' producer: " + causes(e), e);
         }
