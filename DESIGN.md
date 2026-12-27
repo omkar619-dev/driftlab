@@ -1598,7 +1598,8 @@ at 4.4.0, settled these:
 2. The runner. Its protocol side is tested on the Mac against fake drivers, with no cluster: one
    that behaves, and one for each way a driver can break.
 3. The thin sarama driver and the proof, on the New PC, with the pipe check.
-4. `drivers/java`: the settings check, then the five table faults, three runs each.
+4. `drivers/java`: the settings check, then the five table faults, three runs each, with
+   `scripts/kafka-table.sh`.
 5. `drivers/python`: the same.
 6. drivers/kafkago, drivers/confluent and drivers/franzgo/faults move to the runner, and every
    Kafka row in README.md's table, sarama's included, is run again through it. sarama's three
@@ -1851,6 +1852,7 @@ driftlab/
     ├── matrix.sh
     ├── kafka-calibrate.sh
     ├── sarama-calibrate.sh
+    ├── kafka-table.sh
     ├── compare-nats.sh
     ├── blnk-smoke.py
     ├── blnk-probe-queued.py
@@ -1908,6 +1910,7 @@ driftlab/
 | `scripts/matrix.sh` | runs the full matrix (2 versions × 2 APIs × 8 scenarios) and checks every verdict against the table |
 | `scripts/kafka-calibrate.sh` | runs v1's calibration (2 franz-go versions × 2 scenarios × 3 repeats) and checks every verdict against the expected one |
 | `scripts/sarama-calibrate.sh` | runs the sarama calibration (2 commits and 2 releases × 3 scenarios × 3 repeats) through the runner with the thin driver, checks every verdict against the expected one, and counts each run's out-of-order rejections; `RUNS` sets the repeats, and `ARGS` adds runner flags |
+| `scripts/kafka-table.sh` | runs one Kafka client, given as its driver's command, through the runner and the five faults of README.md's table, three times each, and prints every run's verdict and numbers; `RUNS` sets the repeats, and `SCENARIOS` picks other scenarios, such as the settings check's |
 | `scripts/compare-nats.sh` | runs the eight NATS scenarios against two or more driver builds, such as a nats.go pull request and the commit it starts from, and prints their verdicts, recovery and lag side by side; `RUNS` repeats them, `SCENARIOS` picks some, and `ARGS` adds driver flags such as `-block-disconnect` |
 | `scripts/blnk-smoke.py` | a first check of a fresh Blnk: two queued transfers, and the balances adding up to zero |
 | `scripts/blnk-probe-queued.py` | queues transfers as fast as Blnk answers while it stops or kills the API server, or freezes Postgres, then sorts every transfer answered `201 QUEUED` as applied, pending or lost |

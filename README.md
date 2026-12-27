@@ -282,7 +282,8 @@ docker build -t driftlab-java:4.4.0 drivers/java
 ./bin/driftlab check java.jsonl
 ```
 
-`./bin/driftlab-run -h` lists the scenarios.
+`./bin/driftlab-run -h` lists the scenarios, and `scripts/kafka-table.sh` runs one client through
+the five faults of the table above, three times each.
 
 The standalone reproducer for 2180 needs only a nats-server with JetStream:
 
